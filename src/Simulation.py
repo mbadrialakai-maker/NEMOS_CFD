@@ -12,6 +12,36 @@ from pathlib import Path
 _ACTIVE_SIMULATION = None
 DEFAULT_SALOME_EXE = r"c:\SALOME-9.15.0\run_salome.bat"
 STATE_FILE = ".nemos_state.json"
+DEFAULT_CORES = 4
+
+
+def _is_parallel(decompose_cfg: dict) -> bool:
+    """True se o usuario pediu execucao paralela (parallel="Y")."""
+    decompose_cfg = decompose_cfg or {}
+    return str(decompose_cfg.get("parallel", "Y")).strip().upper().startswith("Y")
+
+
+def _resolve_cores(decompose_cfg: dict) -> int:
+    """Le e valida o numero de nucleos de `decomposeParDict.cores`.
+
+    Aceita apenas inteiros pares >= 2 (2, 4, 6, 8, ...). Ausente -> 4.
+    """
+    decompose_cfg = decompose_cfg or {}
+    raw = decompose_cfg.get("cores", DEFAULT_CORES)
+    if raw is None:
+        raw = DEFAULT_CORES
+    if isinstance(raw, bool):
+        raise ValueError(f"cores deve ser um inteiro par >= 2, recebido: {raw!r}")
+    try:
+        as_float = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"cores deve ser um inteiro par >= 2, recebido: {raw!r}") from None
+    if not as_float.is_integer():
+        raise ValueError(f"cores deve ser um inteiro par >= 2, recebido: {raw!r}")
+    cores = int(as_float)
+    if cores < 2 or cores % 2 != 0:
+        raise ValueError(f"cores deve ser um inteiro par >= 2, recebido: {raw!r}")
+    return cores
 
 # Traducao das strings amigaveis de Mesh.check_quality (usadas nos scripts do
 # usuario) para as constantes SMESH que so existem dentro do SALOME.
@@ -112,7 +142,8 @@ class OpenFOAMCase:
         delta_t = control_cfg.get("delta", control_cfg.get("deltaT", 0.1))
         write_interval = control_cfg.get("writeInterval", 200)
 
-        parallel_flag = str(decompose_cfg.get("parallel", "Y")).strip().upper().startswith("Y")
+        parallel_flag = _is_parallel(decompose_cfg)
+        n_cores = _resolve_cores(decompose_cfg) if parallel_flag else None
 
         # ---------------- Pastas ----------------
         pasta_constant = os.path.join(self.case_path, "constant")
@@ -299,12 +330,7 @@ class OpenFOAMCase:
 
     numberOfSubdomains 4;
 
-    method          simple;
-
-    coeffs
-    {
-        n           (1 4 1);
-    }
+    method          scotch;
 
 
     // ************************************************************************* //
@@ -514,6 +540,12 @@ class OpenFOAMCase:
         # Se o usuário escolher serial, não gera decomposeParDict.
         if not parallel_flag:
             arquivos_system.pop("decomposeParDict", None)
+        else:
+            arquivos_system["decomposeParDict"] = re.sub(
+                r"(?m)^(\s*numberOfSubdomains\s+).*(;\s*)$",
+                r"\g<1>" + str(n_cores) + r"\g<2>",
+                arquivos_system["decomposeParDict"],
+            )
 
         for nome, conteudo in arquivos_system.items():
             with open(os.path.join(pasta_system, nome), "w") as f:
@@ -1193,6 +1225,7 @@ class OpenFOAMRunner:
         self.simulation = simulation
 
         self.parallel_flag = True
+        self.n_cores = DEFAULT_CORES
         self.plot_residuals = True
         self.mesh_process = None  # Track the mesh preparation process
         self.simulation_process = None  # Track the simulation process
@@ -1207,7 +1240,9 @@ class OpenFOAMRunner:
                 pass
             cfg = getattr(self.simulation, "simulation_config", {}) or {}
             decompose_cfg = cfg.get("decomposeParDict", {}) or {}
-            self.parallel_flag = str(decompose_cfg.get("parallel", "Y")).strip().upper().startswith("Y")
+            self.parallel_flag = _is_parallel(decompose_cfg)
+            if self.parallel_flag:
+                self.n_cores = _resolve_cores(decompose_cfg)
             monitoring_cfg = cfg.get("monitoring", {}) or {}
             self.plot_residuals = bool(monitoring_cfg.get("plot_residuals", True))
 
@@ -1282,6 +1317,53 @@ class OpenFOAMRunner:
             print(f"Erro ao executar o script: {e}")
             raise
 
+    def _bash_decompose_block(self) -> str:
+        """Trecho bash que decompoe o caso em `n_cores` subdominios.
+
+        - Sem processor*/: decomposePar normal.
+        - processor*/ com o mesmo numero de subdominios: retoma direto.
+        - processor*/ com outro numero (usuario mudou `cores` entre execucoes):
+          reconstroi o ultimo tempo, apaga a decomposicao antiga e redecompoe a
+          partir desse tempo, para o solver continuar de onde parou.
+        """
+        n = self.n_cores
+        return f"""N_CORES={n}
+    if [ "$(nproc)" -lt "$N_CORES" ]; then
+      echo "Aviso: cores=$N_CORES, mas o WSL enxerga apenas $(nproc) nucleos. O mpirun pode recusar a execucao."
+    fi
+    N_PROC=$(ls -d processor[0-9]* 2>/dev/null | wc -l)
+    if [ "$N_PROC" -eq 0 ]; then
+      echo "Decompondo os arquivos em $N_CORES subdominios:"
+      decomposePar || exit 1
+    elif [ "$N_PROC" -ne "$N_CORES" ]; then
+      echo "Decomposicao existente tem $N_PROC subdominios, mas cores=$N_CORES. Redecompondo a partir do ultimo tempo:"
+      reconstructPar -latestTime > log.reconstructPar 2>&1 || {{ echo "reconstructPar falhou (ver log.reconstructPar)"; exit 1; }}
+      rm -rf processor[0-9]*
+      decomposePar -latestTime || exit 1
+    else
+      echo "Decomposicao ja existe ($N_PROC subdominios), retomando da ultima iteracao."
+    fi
+"""
+
+    @staticmethod
+    def _bash_reconstruct_block() -> str:
+        """Trecho bash executado apos o solver paralelo: se o solver terminou
+        com sucesso, reconstroi apenas o ultimo passo de tempo para que o
+        caso.foam e os modulos de analise enxerguem o resultado final.
+
+        A saida vai para log.reconstructPar (e nao para o stdout) porque o
+        reconstructPar imprime linhas 'Time = X' que o ResidualPlotter
+        confundiria com um passo do solver.
+        """
+        return """SOLVER_RC=$?
+    if [ $SOLVER_RC -eq 0 ]; then
+      echo "Reconstruindo o ultimo passo de tempo (reconstructPar -latestTime):"
+      reconstructPar -latestTime > log.reconstructPar 2>&1 || { echo "reconstructPar falhou (ver log.reconstructPar)"; exit 1; }
+      echo "Reconstrucao concluida (ver log.reconstructPar)."
+    fi
+    exit $SOLVER_RC
+"""
+
     def rodar_simulacao(self, script_name: str = 'comandos_2.sh', wait: bool = False):
         caminho_script_windows = self.case.case_path / script_name
         caminho_script_wsl = str(caminho_script_windows)\
@@ -1290,6 +1372,16 @@ class OpenFOAMRunner:
         caso_dir = str(self.case.case_path)\
             .replace('\\', '/')\
             .replace('C:', '/mnt/c')
+
+        if self.parallel_flag:
+            pre_solver = self._bash_decompose_block()
+            solver_cmd = f"stdbuf -oL -eL mpirun -np {self.n_cores} buoyantSimpleFoam -parallel"
+            post_solver = self._bash_reconstruct_block()
+        else:
+            pre_solver = ""
+            solver_cmd = "stdbuf -oL -eL buoyantSimpleFoam"
+            post_solver = ""
+
         conteudo = f"""#!/bin/bash
 
     # Este é o conteúdo do arquivo '{script_name}'
@@ -1310,11 +1402,11 @@ class OpenFOAMRunner:
     echo "Diretório de trabalho atual: $(pwd)"
 
     # Executa comandos do OpenFOAM
-    {"" if not self.parallel_flag else "if [ ! -d processor0 ]; then\n      echo \"Decompondo os arquivos:\"\n      decomposePar\n    else\n      echo \"Decomposicao ja existe, retomando da ultima iteracao.\"\n    fi\n"}
+    {pre_solver}
 
     echo "Rodando a simulação:"
-    {"stdbuf -oL -eL buoyantSimpleFoam" if not self.parallel_flag else "stdbuf -oL -eL mpirun -np 4 buoyantSimpleFoam -parallel"}
-
+    {solver_cmd}
+    {post_solver}
     """
 
         with open(caminho_script_windows, "w", newline='\n') as arquivo:
@@ -1506,9 +1598,11 @@ class Simulation:
             "deltaT": 0.1,
             "writeInterval": 200,
         },
-        # Minimal switch (Y/N) for parallel runs.
+        # Minimal switch (Y/N) for parallel runs, plus the number of cores
+        # (even integer >= 2) used when parallel="Y".
         "decomposeParDict": {
             "parallel": "N",
+            "cores": DEFAULT_CORES,
         },
         # Minimal field defaults.
         "fields": {
@@ -1649,6 +1743,7 @@ class Simulation:
             "deltaT": (control, "deltaT"),
             "writeInterval": (control, "writeInterval"),
             "parallel": (decompose, "parallel"),
+            "cores": (decompose, "cores"),
             "plot_residuals": (monitoring, "plot_residuals"),
         }
 
@@ -1720,7 +1815,11 @@ class Simulation:
         if "deltaT" in control and "delta" not in control:
             control["delta"] = control["deltaT"]
 
-        cfg.setdefault("decomposeParDict", {})
+        decompose = cfg.setdefault("decomposeParDict", {})
+        decompose.setdefault("cores", DEFAULT_CORES)
+        # Falha cedo (antes do SALOME) se cores nao for um inteiro par >= 2.
+        if _is_parallel(decompose):
+            decompose["cores"] = _resolve_cores(decompose)
         cfg.setdefault("fields", {})
 
         # Ensure expected field dicts exist (so downstream code can assume keys).

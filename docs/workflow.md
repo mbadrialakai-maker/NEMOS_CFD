@@ -33,7 +33,7 @@ is already there. That is the entire resume mechanism.
 | 2 | **Geometry + mesh** — run SALOME in batch on the machine script | `Mesh_1.unv` exists | `Mesh_1.unv` |
 | 3 | **Mesh conversion** — `ideasUnvToFoam` + `checkMesh` under WSL | `constant/polyMesh/boundary` exists | `constant/polyMesh/` |
 | 4 | **Boundaries + fields** — rewrite patch types, then write all eight `0/` fields | `0/T` and `0/U` exist | `0/U T p p_rgh k epsilon nut alphat` |
-| 5 | **Solve** — `decomposePar` (guarded), then `buoyantSimpleFoam` | `processor0/` exists (decomposition only) | `processor*/`, time directories, `log.simulation`, `residuals.png` |
+| 5 | **Solve** — `decomposePar` (guarded), then `buoyantSimpleFoam`, then `reconstructPar -latestTime` (parallel only) | `processor*/` already holds `cores` subdomains (decomposition only; a different count is re-decomposed from the latest time) | `processor*/`, time directories, last time reconstructed at the root, `log.simulation`, `log.reconstructPar`, `residuals.png` |
 | 6 | **Mark done** | — | `.nemos_done` |
 
 Stage 2 has an alternative path: if the script called
@@ -111,7 +111,7 @@ Two convenience entry points exist for when you do not want to re-run the script
 | Delete | To re-run |
 |---|---|
 | `.nemos_done` | the solver (from the last timestep) |
-| `.nemos_done` + `processor*/` | the solver from scratch |
+| `.nemos_done` + `processor*/` + every time directory except `0/` (parallel runs reconstruct the last one at the root) | the solver from scratch |
 | `.nemos_done` + `0/` | boundaries and fields |
 | `.nemos_done` + `Mesh_1.unv` + `constant/polyMesh/` + `0/` | everything, including SALOME |
 

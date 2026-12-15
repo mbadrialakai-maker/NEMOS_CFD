@@ -34,7 +34,8 @@ Friendly aliases for the nested config. Anything omitted keeps its default.
 | `endTime` | `3500` | `controlDict.endTime` — iteration count for this steady solver |
 | `deltaT` / `delta` | `0.1` | `controlDict.deltaT` |
 | `writeInterval` | `200` | how often a time directory is written |
-| `parallel` | `"N"` | `"Y"` runs `mpirun -np 4`; `"N"` runs serially |
+| `parallel` | `"N"` | `"Y"` runs `mpirun -np <cores>` and reconstructs the last time step when the solver finishes; `"N"` runs serially |
+| `cores` | `4` | number of subdomains/MPI ranks for parallel runs — an even integer ≥ 2 (2, 4, 6, 8, 16, …); ignored when `parallel="N"` |
 | `plot_residuals` | `True` | live residual plot; **makes the solver run synchronously** |
 | `T_internalField` / `T_Field` | `"uniform 300"` | initial temperature |
 | `p_internalField` / `p_Field` | `"uniform 101325"` | initial pressure |
@@ -259,8 +260,10 @@ import its mesh.
 import NEMOS_SimulationAnalysis as nemos
 ```
 
-Requires the case to have finished, `caso.foam` at its root, and — for parallel
-runs — a `reconstructPar` first.
+Requires the case to have finished and `caso.foam` at its root. Parallel runs
+reconstruct their last time step automatically, so only that time (plus `0/`) is
+visible; cases that finished before this feature need a manual
+`reconstructPar -latestTime`.
 
 ### `LoadSimulation(sim_path, time_step=None)`
 

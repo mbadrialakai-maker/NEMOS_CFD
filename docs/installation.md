@@ -131,10 +131,11 @@ Expect roughly 15–40 minutes. It succeeded if `cases/01_single_run/` contains
 | Geometry changes have no effect | Stale `Mesh_1.unv` is being reused | Delete `Mesh_1.unv` and `.nemos_done` in the case folder |
 | SALOME finishes but no `Mesh_1.unv` appears | `create_mesh(export=True)` was omitted | `export=True` is what injects the export path |
 | `Todas as listas devem ter o mesmo tamanho` | Sweep lists of differing length | All top-level lists in a manager script must be the same non-zero length |
-| Solver hangs immediately | `mpirun` cannot get 4 slots | Use `parallel="N"`, or free up cores — the 4 subdomains are hardcoded |
+| Solver hangs or `mpirun` refuses to start | `cores` is higher than the cores WSL can see (`wsl nproc`) | Lower `cores=`, raise the WSL processor limit in `.wslconfig`, or use `parallel="N"` |
+| `ValueError: cores deve ser um inteiro par >= 2` | `cores` is odd, below 2, or not a number | Pass an even integer, e.g. `cores=8` |
 | The run seems to block on a plot | `plot_residuals=True` drains stdout synchronously | Expected. Pass `plot_residuals=False` for an async run |
 | `FileNotFoundError: .../caso.foam` during analysis | Analysing a case built by an older version | Create an empty `caso.foam` at the case root; example 07 does this automatically |
-| Analysis sees only time 0 | Parallel run was never reconstructed | `wsl bash -c "source .../etc/bashrc && cd /mnt/c/... && reconstructPar"` |
+| Analysis sees only time 0 | Parallel run finished before automatic reconstruction existed, or `reconstructPar` failed (see `log.reconstructPar`) | `wsl bash -c "source .../etc/bashrc && cd /mnt/c/... && reconstructPar -latestTime"` |
 
 ## A note on paths
 

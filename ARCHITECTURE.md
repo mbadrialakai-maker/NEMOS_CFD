@@ -56,7 +56,11 @@ The pipeline is now **idempotent/resumable**: re-running skips already-completed
    `0/` field files with per-patch BCs). These two must stay paired — `editar_boundary` sets
    `fields_config`/`field_conditions` that `generate_all_fields` consumes.
 5. **Solver** — `OpenFOAMRunner.rodar_simulacao` runs WSL: `decomposePar` (guarded — skipped
-   if `processor0/` already exists) then `mpirun -np 4 buoyantSimpleFoam -parallel` (or serial).
+   if `processor*/` already holds `cores` subdomains; if it holds a different count, the latest
+   time is reconstructed and re-decomposed with `-latestTime`) then
+   `mpirun -np <cores> buoyantSimpleFoam -parallel` (or serial). If the parallel solver exits 0,
+   the same script runs `reconstructPar -latestTime` (output in `log.reconstructPar`); a failed
+   reconstruction makes the script exit non-zero.
    `controlDict` uses `startFrom latestTime`, so the solver natively continues from the last
    written time directory. Live residuals are parsed/plotted.
 6. On solver success, a `.nemos_done` marker is written in the case folder.
@@ -78,12 +82,13 @@ The pipeline is now **idempotent/resumable**: re-running skips already-completed
 `DEFAULT_SIMULATION_CONFIG` and overridden by kwargs (`_apply_simulation_kwargs`) or the
 user script's `simulation_config` literal:
 - `controlDict`: `startTime`, `endTime`, `deltaT`/`delta`, `writeInterval`
-- `decomposeParDict`: `parallel` ("Y"/"N")
+- `decomposeParDict`: `parallel` ("Y"/"N"), `cores` (even int ≥ 2, default 4; validated by
+  `_resolve_cores` at construction when parallel)
 - `fields`: `U/T/p/k/epsilon` → `internalField` (and `U.value`)
 - `monitoring`: `plot_residuals` (bool)
 
 **Friendly kwarg aliases** accepted by the `Simulation(...)` constructor:
-`startTime, endTime, delta/deltaT, writeInterval, parallel, plot_residuals`, and
+`startTime, endTime, delta/deltaT, writeInterval, parallel, cores, plot_residuals`, and
 `T_internalField/T_Field` (→ `fields.T.internalField`), same for `p_/k_/epsilon_/U_`.
 
 ### 3.3 Per-object metadata (drives boundary conditions)
@@ -126,8 +131,9 @@ V_Flow, metabolic_heat_W, emissivity, …). Everything else stays a geometry arg
   from `object_simulation` (T_Face for person/table/dip walls — dip walls are zeroGradient when T_Face is omitted —,
   T_Flow/V_Flow for dip inlets).
 - **`OpenFOAMRunner`** — writes `comandos_1.sh` (mesh prep) and `comandos_2.sh` (solver) and runs
-  them through `wsl bash`. Reads `parallel` and `plot_residuals` from config. `decomposePar` is
-  now bash-guarded (`[ -d processor0 ] || decomposePar`). Has `wait_*`, `is_*_running`, `kill_*`
+  them through `wsl bash`. Reads `parallel`, `cores` and `plot_residuals` from config. Decomposition is
+  bash-guarded by counting `processor*/` dirs (`_bash_decompose_block`), and parallel runs end
+  with `reconstructPar -latestTime` (`_bash_reconstruct_block`). Has `wait_*`, `is_*_running`, `kill_*`
   helpers for the background processes.
 - **`ResidualPlotter`** — parses solver stdout (`Time = …`, `Solving for X, Initial residual = …`),
   live-plots residuals (log Y) via matplotlib, and saves `residuals.png` + `log.simulation`.
@@ -201,7 +207,8 @@ To force a clean redo, delete the relevant artifacts (`.nemos_done`, and optiona
   system/              controlDict, fvSchemes, fvSolution, fvOptions, (decomposeParDict)
   0/                   U T p p_rgh k epsilon nut alphat   (generated field files)
   Mesh_1.unv           SALOME mesh (imported by ideasUnvToFoam)
-  processor0..3/       decomposition (parallel runs)
+  processor0..N-1/     decomposition, one per core (parallel runs)
+  log.reconstructPar   automatic reconstructPar -latestTime output (parallel runs)
   machine_script.py    the recorded SALOME geometry/mesh script
   comandos_1.sh        WSL mesh-prep script
   comandos_2.sh        WSL solver script
@@ -222,8 +229,9 @@ For a sweep, the root also holds `SIM_0..N/` (each like above), `scripts/script_
 - Every geometry object **requires `name=`**; patch names in OpenFOAM derive from it.
 - Sweep lists must be **equal length and non-empty**.
 - The mesh file must be named **`Mesh_1.unv`**.
-- **Solver**: `buoyantSimpleFoam` (steady, buoyant), kEpsilon RAS, Boussinesq. Parallel uses a
-  hardcoded **4 subdomains** (`numberOfSubdomains 4`, `n (1 4 1)`, `mpirun -np 4`).
+- **Solver**: `buoyantSimpleFoam` (steady, buoyant), kEpsilon RAS, Boussinesq. Parallel uses
+  `cores` subdomains (default 4) with the `scotch` method (`numberOfSubdomains <cores>`,
+  `mpirun -np <cores>`).
 - **Hardcoded environment paths**: SALOME at `c:\SALOME-9.15.0\run_salome.bat`; OpenFOAM under
   WSL at `/usr/lib/openfoam/openfoam2312`; case paths are absolute Windows paths converted to
   `/mnt/c/...` for WSL.
@@ -256,9 +264,11 @@ that and need it created by hand.
 
 Three things to know before touching them:
 
-- **Parallel runs must be reconstructed first.** Without `reconstructPar` only
-  `processor*/` folders exist and the reader sees no time past 0. This is not
-  detected — it presents as a case that appears to have no results.
+- **Parallel runs: only the last time step is reconstructed.** The solver script runs
+  `reconstructPar -latestTime` automatically, so the reader sees `0/` and the final time.
+  Intermediate times stay in `processor*/` only. Cases finished before this was added
+  have no reconstructed time — they present as a case with no results past 0 (not
+  detected); run `reconstructPar -latestTime` on them once.
 - **`SimulationAnalysis` and `Regularization` capture the mesh at construction.**
   `LoadSimulation.set_time()` after that has no effect on them; re-instantiate.
 - `get_point_value()` **prints** its statistics dict and returns `None`.

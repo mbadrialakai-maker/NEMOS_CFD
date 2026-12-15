@@ -14,10 +14,12 @@ Produces     : <case>/analysis/images/*.png, <case>/analysis/data/*.{xlsx,csv}
 Prerequisites
 -------------
 1. The case must have finished (a `.nemos_done` marker exists in its folder).
-2. If it ran in PARALLEL, reconstruct the time directories first -- otherwise
-   only `processor*/` folders exist and the reader sees no timestep past 0:
+2. PARALLEL runs reconstruct their last time step automatically when the
+   solver finishes (only that time is visible here). Cases that finished
+   before this was added need it done once by hand -- otherwise only
+   `processor*/` folders exist and the reader sees no timestep past 0:
        wsl bash -c "source /usr/lib/openfoam/openfoam2312/etc/bashrc && \
-                    cd /mnt/c/.../your_case && reconstructPar"
+                    cd /mnt/c/.../your_case && reconstructPar -latestTime"
 3. `caso.foam` at the case root. NEMOS writes it during setup; this script
    recreates it if missing (e.g. for a case built by an older version).
 4. Packages: pyvista, numpy, pandas, matplotlib, openpyxl (for .xlsx).

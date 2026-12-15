@@ -68,8 +68,11 @@ OpenFOAM inside WSL. All four pieces are needed.
 | WSL2 + Ubuntu | 22.04 / 24.04 | WSL | hosts OpenFOAM |
 | OpenFOAM | v2312 | WSL | `ideasUnvToFoam`, `buoyantSimpleFoam`, `decomposePar` |
 
-The solver runs in parallel over a **fixed 4 subdomains**, so 4 usable cores are
-assumed. Set `parallel="N"` to run serially instead.
+With `parallel="Y"` the solver runs on `cores` subdomains (any even number, default 4,
+e.g. `cores=8`); WSL must see at least that many cores. When the solver finishes,
+the last time step is reconstructed automatically (`reconstructPar -latestTime`), so the
+analysis modules work on parallel runs without a manual step. Set `parallel="N"` to run
+serially instead.
 
 ## Installation
 
@@ -148,7 +151,7 @@ import Simulation as nemos
 sim = nemos.Simulation(
     case_path=str(CASE_PATH),
     startTime=0, endTime=20, delta=0.1, writeInterval=3,
-    parallel="Y",
+    parallel="Y", cores=4,
     T_internalField="uniform 300",
     p_internalField="uniform 101322",
 )
@@ -225,7 +228,8 @@ NEMOS_CFD/
 | `constant/` | `thermophysicalProperties`, `turbulenceProperties`, `g`, `polyMesh/` |
 | `system/` | `controlDict`, `fvSchemes`, `fvSolution`, `fvOptions`, `decomposeParDict` |
 | `Mesh_1.unv` | the SALOME mesh, before conversion |
-| `processor0..3/` | decomposed domains (parallel runs only) |
+| `processor0..N-1/` | decomposed domains, one per core (parallel runs only); the last time step is also reconstructed at the case root |
+| `log.reconstructPar` | output of the automatic `reconstructPar -latestTime` (parallel runs only) |
 | `machine_script.py` | the recorded SALOME script that built the geometry |
 | `comandos_1.sh`, `comandos_2.sh` | the WSL scripts for mesh prep and solving |
 | `log.simulation` | full solver stdout |
