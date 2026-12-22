@@ -8,7 +8,8 @@ a kEpsilon case in more than the turbulence model:
   F1   real air properties at 300 K (thermophysicalProperties)
   F2   openings: uniform p_rgh, p calculated, defined backflow temperature
   F3   kOmegaSST with omegaWallFunction, nutUSpaldingWallFunction and wallDist
-  F4   second-order bounded schemes, non-orthogonal correction
+  F4   second-order bounded schemes for U and h (k and omega first order,
+       limited gradients), non-orthogonal correction
   F5   buoyancyTurbSource (in compressible solvers it adds G_b to k only)
   F7   inlet k from 5% intensity and omega from a 5 mm mixing length; inlet
        velocity normal to the diffuser face
@@ -232,11 +233,14 @@ gradSchemes
 {
     default         Gauss linear;
     grad(U)         cellLimited Gauss linear 1;
+    grad(k)         cellLimited Gauss linear 1;
+    grad(omega)     cellLimited Gauss linear 1;
 }
 
-// Second-order bounded schemes (Finding F4)
-// Tip: If startup is unstable, run ~1000 iterations with bounded Gauss upwind
-// before switching to these schemes.
+// Second-order bounded schemes for U and h (Finding F4). k and omega are
+// first order: next to the diffusers omega jumps from ~7e4 (wall function on
+// sub-millimetre prisms) to ~1 within a few cells, limitedLinear drove it
+// negative there in the first iteration, and the clipped cells then blew up.
 divSchemes
 {
     default         none;
@@ -244,8 +248,8 @@ divSchemes
     div(phi,U)      bounded Gauss linearUpwind grad(U);
     div(phi,h)      bounded Gauss limitedLinear 1;
     div(phi,K)      bounded Gauss limitedLinear 1;
-    div(phi,k)      bounded Gauss limitedLinear 1;
-    div(phi,omega)  bounded Gauss limitedLinear 1;
+    div(phi,k)      bounded Gauss upwind;
+    div(phi,omega)  bounded Gauss upwind;
 
     div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
 }

@@ -60,7 +60,7 @@ meshing, the solver (`buoyantSimpleFoam`) and the inline keywords (`T_Face`,
 | Model | standard k-ε, log-law wall functions (`nutkWallFunction`, `epsilonWallFunction`) | Menter k-ω SST; wall functions usable at y⁺ ≈ 1–5 (`omegaWallFunction`, `nutUSpaldingWallFunction`) |
 | `0/` fields | `U T p p_rgh k epsilon nut alphat` | `U T p p_rgh k omega nut alphat` |
 | Air properties | ρ₀ = 1, μ = 1e-5, cp = 1040, Pr = 0.7 | air at 300 K: ρ₀ = 1.161, μ = 1.846e-5, cp = 1007, Pr = 0.707 |
-| Convection | first-order upwind | second-order bounded schemes, non-orthogonal correction |
+| Convection | first-order upwind | second-order bounded for U and h, first-order upwind for k and ω; non-orthogonal correction |
 | Openings | `prghPressure`; backflow T zero-gradient | uniform `p_rgh`; backflow enters at the room `T_Face` |
 | Diffuser inlets | velocity `(0 V_Flow 0)`; fixed k, ε from a 16.8 mm mixing length | `V_Flow` normal to the face; k from 5 % intensity, ω from a 5 mm mixing length |
 | Buoyancy in the turbulence | none | `buoyancyTurbSource` (adds the buoyancy term to k) |
@@ -272,11 +272,17 @@ thickness / number / growth rate:
 | surface size min–max | 0.02–0.2 m | 0.015–0.16 m | 0.01–0.12 m | 0.005–0.08 m | 0.02–0.2 m |
 | volume size min–max | 0.002–0.1 m | 0.001–0.075 m | 0.001–0.06 m | 0.0005–0.04 m | 0.001–0.075 m |
 | person box / jet / diffuser tip | 35 / 15 / 10 mm | 22 / 10 / 6.5 mm | 18 / 8 / 5 mm | 12 / 6 / 3 mm | 20 / 10 / 6.5 mm |
-| room walls | 80 mm; 51 mm / 6 / 1.30 | 60 mm; 55.4 mm / 8 / 1.28 | 50 mm; 66.5 mm / 10 / 1.25 | 30 mm; 48.5 mm / 13 / 1.20 | 50 mm; 30 mm / 5 / 1.2 |
-| people, tables | 35 mm; 15.3 mm / 6 / 1.30 | 25 mm; 23.5 mm / 9 / 1.28 | 20 mm; 27.1 mm / 12 / 1.25 | 12 mm; 17.8 mm / 14 / 1.20 | 20 mm; 10 mm / 5 / 1.2 |
-| diffuser body | 8 mm; 3.6 mm / 5 / 1.30 | 6 mm; 4.5 mm / 7 / 1.25 | 5 mm; 6.5 mm / 9 / 1.25 | 3 mm; 4.8 mm / 11 / 1.20 | 5 mm; 2.5 mm / 5 / 1.2 |
+| room walls | 80 mm; 36.2 mm / 5 / 1.30 | 60 mm; 41.3 mm / 7 / 1.28 | 50 mm; 51.6 mm / 9 / 1.25 | 30 mm; 32.2 mm / 11 / 1.20 | 50 mm; 30 mm / 5 / 1.2 |
+| people, tables | 35 mm; 10.9 mm / 5 / 1.30 | 25 mm; 13.2 mm / 7 / 1.28 | 20 mm; 12.9 mm / 9 / 1.25 | 12 mm; 9.6 mm / 11 / 1.20 | 20 mm; 10 mm / 5 / 1.2 |
+| diffuser body | 8 mm; 3.6 mm / 5 / 1.30 | 6 mm; 5.0 mm / 7 / 1.28 | 5 mm; 6.5 mm / 9 / 1.25 | 3 mm; 4.8 mm / 11 / 1.20 | 5 mm; 2.5 mm / 5 / 1.2 |
 | diffuser exit (inlet) | 8 mm | 6 mm | 5 mm | 3 mm | 30 mm |
 | openings (outlet) | 35 mm | 30 mm | 25 mm | 15 mm | 30 mm |
+
+Within a preset every layered group has the same number of layers: SALOME
+refuses different counts on faces that touch (walls meet people at the floor
+and diffusers at the ceiling) and would leave the walls without layers. Each
+group keeps the specification's first-layer height, so the total thickness
+differs from the specification's.
 
 The exact numbers are in `MESH_PRESETS` in [`src/GeoMesh.py`](../src/GeoMesh.py).
 

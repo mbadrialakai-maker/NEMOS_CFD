@@ -180,7 +180,7 @@ model, selected by `turbulenceProperties.model` (`turbulenceModel=` kwarg):
 | Module | Model | What it writes |
 |---|---|---|
 | `k_epsilon.py` | `KEpsilon` — `"kEpsilon"` | the original NEMOS case; its templates were moved verbatim from `Simulation.py`, so its output is byte-identical to earlier versions — **do not reformat those strings**, the indentation inside the triple quotes is part of the files |
-| `k_omega_sst.py` | `KOmegaSST` — `"kOmegaSST"`, the default | the reviewed base case (model review F1–F11): SST + real air properties, second-order schemes, opening/inlet fixes, `buoyancyTurbSource`, monitors |
+| `k_omega_sst.py` | `KOmegaSST` — `"kOmegaSST"`, the default | the reviewed base case (model review F1–F11): SST + real air properties, second-order schemes for U/h (k/ω first order), opening/inlet fixes, `buoyancyTurbSource`, monitors |
 
 `base.py` defines the interface (`TurbulenceModel`): `name`, `dissipation_field`,
 `default_fields`, `constant_files()`, `system_files(start, end, deltaT, writeInterval)`,

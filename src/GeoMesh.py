@@ -487,6 +487,17 @@ class Room:
 #     growth rate), or None for no prism layers;
 #   - estimate: cells and peak RAM for the example rooms, from the spec.
 #
+# All layered groups of a preset use the same number of layers. Every group's
+# ViscousLayers hypothesis sits on the one fluid solid, and SALOME rejects a
+# hypothesis whose faces touch faces with a different layer count ("Two
+# hypotheses define different number of viscous layers on adjacent faces"):
+# the walls touch the people (floor) and the diffusers (ceiling), so a
+# mismatch silently leaves the walls without layers. The spec gave each group
+# its own count; here every group uses the diffuser's count (its 15-19 mm flow
+# passages cannot take more) and one growth rate per tier, keeps the spec's
+# first-layer height h1, and the total thickness follows as
+# h1 * (r**n - 1) / (r - 1). Mesh() checks this rule.
+#
 # Keep DEFAULT_MESH_PRESET and MESH_PRESETS plain literals: the host side
 # (src/mesh_presets.py) reads them with ast.literal_eval to check preset names
 # before SALOME starts.
@@ -504,9 +515,9 @@ MESH_PRESETS = {
         "m3DMinSize": 0.0005,
         "volume": {"box": 0.012, "cilinder": 0.006, "ponta": 0.003},
         "surface": {
-            "wall": {"size": 0.030, "layers": (0.0485, 13, 1.20)},
-            "person": {"size": 0.012, "layers": (0.0178, 14, 1.20)},
-            "table": {"size": 0.012, "layers": (0.0178, 14, 1.20)},
+            "wall": {"size": 0.030, "layers": (0.0322, 11, 1.20)},
+            "person": {"size": 0.012, "layers": (0.0096, 11, 1.20)},
+            "table": {"size": 0.012, "layers": (0.0096, 11, 1.20)},
             "dip": {"size": 0.003, "layers": (0.0048, 11, 1.20)},
             "inlet": {"size": 0.003, "layers": None},
             "outlet": {"size": 0.015, "layers": None},
@@ -523,9 +534,9 @@ MESH_PRESETS = {
         "m3DMinSize": 0.001,
         "volume": {"box": 0.018, "cilinder": 0.008, "ponta": 0.005},
         "surface": {
-            "wall": {"size": 0.050, "layers": (0.0665, 10, 1.25)},
-            "person": {"size": 0.020, "layers": (0.0271, 12, 1.25)},
-            "table": {"size": 0.020, "layers": (0.0271, 12, 1.25)},
+            "wall": {"size": 0.050, "layers": (0.0516, 9, 1.25)},
+            "person": {"size": 0.020, "layers": (0.0129, 9, 1.25)},
+            "table": {"size": 0.020, "layers": (0.0129, 9, 1.25)},
             "dip": {"size": 0.005, "layers": (0.0065, 9, 1.25)},
             "inlet": {"size": 0.005, "layers": None},
             "outlet": {"size": 0.025, "layers": None},
@@ -542,10 +553,10 @@ MESH_PRESETS = {
         "m3DMinSize": 0.001,
         "volume": {"box": 0.022, "cilinder": 0.010, "ponta": 0.0065},
         "surface": {
-            "wall": {"size": 0.060, "layers": (0.0554, 8, 1.28)},
-            "person": {"size": 0.025, "layers": (0.0235, 9, 1.28)},
-            "table": {"size": 0.025, "layers": (0.0235, 9, 1.28)},
-            "dip": {"size": 0.006, "layers": (0.0045, 7, 1.25)},
+            "wall": {"size": 0.060, "layers": (0.0413, 7, 1.28)},
+            "person": {"size": 0.025, "layers": (0.0132, 7, 1.28)},
+            "table": {"size": 0.025, "layers": (0.0132, 7, 1.28)},
+            "dip": {"size": 0.006, "layers": (0.0050, 7, 1.28)},
             "inlet": {"size": 0.006, "layers": None},
             "outlet": {"size": 0.030, "layers": None},
         },
@@ -561,9 +572,9 @@ MESH_PRESETS = {
         "m3DMinSize": 0.002,
         "volume": {"box": 0.035, "cilinder": 0.015, "ponta": 0.010},
         "surface": {
-            "wall": {"size": 0.080, "layers": (0.0510, 6, 1.30)},
-            "person": {"size": 0.035, "layers": (0.0153, 6, 1.30)},
-            "table": {"size": 0.035, "layers": (0.0153, 6, 1.30)},
+            "wall": {"size": 0.080, "layers": (0.0362, 5, 1.30)},
+            "person": {"size": 0.035, "layers": (0.0109, 5, 1.30)},
+            "table": {"size": 0.035, "layers": (0.0109, 5, 1.30)},
             "dip": {"size": 0.008, "layers": (0.0036, 5, 1.30)},
             "inlet": {"size": 0.008, "layers": None},
             "outlet": {"size": 0.035, "layers": None},
@@ -633,6 +644,18 @@ class Mesh:
             preset = DEFAULT_MESH_PRESET
         self.preset = resolve_mesh_preset(preset)
         self.params = copy.deepcopy(MESH_PRESETS[self.preset])
+        layer_counts = {
+            group: surface["layers"][1]
+            for group, surface in self.params["surface"].items()
+            if surface["layers"] is not None
+        }
+        if len(set(layer_counts.values())) > 1:
+            raise ValueError(
+                "Mesh preset %r gives different numbers of prism layers %s. SALOME "
+                "rejects a ViscousLayers hypothesis whose faces touch faces with a "
+                "different count, so give every layered group the same number."
+                % (self.preset, layer_counts)
+            )
         self.overrides = {}
         for key, value in (
             ("m2DMaxSize", m2DMaxSize),
