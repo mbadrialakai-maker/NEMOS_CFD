@@ -36,11 +36,11 @@ Friendly aliases for the nested config. Anything omitted keeps its default.
 | `writeInterval` | `200` | how often a time directory is written |
 | `parallel` | `"N"` | `"Y"` runs `mpirun -np <cores>` and reconstructs the last time step when the solver finishes; `"N"` runs serially |
 | `cores` | `4` | number of subdomains/MPI ranks for parallel runs — an even integer ≥ 2 (2, 4, 6, 8, 16, …); ignored when `parallel="N"` |
-| `turbulenceModel` | `"kEpsilon"` | `"kEpsilon"` or `"kOmegaSST"`; case, `-` and `_` are ignored. Anything else raises `ValueError` before SALOME starts. See [Turbulence models](#turbulence-models) |
+| `turbulenceModel` | `"kOmegaSST"` | `"kOmegaSST"` or `"kEpsilon"`; case, `-` and `_` are ignored. Anything else raises `ValueError` before SALOME starts. See [Turbulence models](#turbulence-models) |
 | `plot_residuals` | `True` | live residual plot; **makes the solver run synchronously** |
 | `T_internalField` / `T_Field` | `"uniform 300"` | initial temperature |
 | `p_internalField` / `p_Field` | `"uniform 101325"` | initial pressure |
-| `k_internalField` / `k_Field` | `"uniform 0.001"` (kEpsilon), `"uniform 3.4e-4"` (kOmegaSST) | initial turbulent kinetic energy |
+| `k_internalField` / `k_Field` | `"uniform 3.4e-4"` (kOmegaSST), `"uniform 0.001"` (kEpsilon) | initial turbulent kinetic energy |
 | `epsilon_internalField` / `epsilon_Field` | `"uniform 1e-5"` | initial dissipation rate — kEpsilon only; ignored with a warning under kOmegaSST |
 | `omega_internalField` / `omega_Field` | `"uniform 0.65"` | initial specific dissipation rate — kOmegaSST only; ignored with a warning under kEpsilon |
 | `U_internalField` / `U_Field` | `"uniform (0 -1 0)"` | initial velocity |
@@ -55,7 +55,7 @@ The five nested sections can also be passed wholesale as dicts:
 meshing, the solver (`buoyantSimpleFoam`) and the inline keywords (`T_Face`,
 `T_Flow`, `V_Flow`) are the same for both.
 
-| | `"kEpsilon"` (default) | `"kOmegaSST"` |
+| | `"kEpsilon"` | `"kOmegaSST"` (default) |
 |---|---|---|
 | Model | standard k-ε, log-law wall functions (`nutkWallFunction`, `epsilonWallFunction`) | Menter k-ω SST; wall functions usable at y⁺ ≈ 1–5 (`omegaWallFunction`, `nutUSpaldingWallFunction`) |
 | `0/` fields | `U T p p_rgh k epsilon nut alphat` | `U T p p_rgh k omega nut alphat` |
@@ -231,24 +231,92 @@ reach OpenFOAM.
 
 ## Meshing
 
-### `Mesh(room, ...)`
+### `Mesh(room, preset=None, ...)`
 
 ```python
-Mesh(room, m2DMaxSize=0.2, m2DMinSize=0.02,
-     m3DMaxSize=0.075, m3DMinSize=0.001, fineness=3)
+Mesh(room, "testing")                       # the usual call: a preset
+Mesh(room, preset="accurate", fineness=4)   # a preset with one global overridden
+Mesh(room)                                  # no preset: "testing"
 ```
+
+A preset sets everything the mesh needs:
+- the NETGEN globals;
+- the local volume refinement around people and diffuser jets;
+- per patch type, the surface element size and the prism (viscous) layers.
+
+The four tiers come from the mesh specification written for k-ω SST and suit
+`kEpsilon` too.
+
+| Preset | Alias | Use it for | Cells¹ | Peak RAM¹ | Target y⁺ |
+|---|---|---|---|---|---|
+| `"validation"` | `"tier1"` | benchmark validation; the finest grid of a mesh study | 22–35 M | 45–80 GB — more than a 64 GB workstation | ≤ 1 |
+| `"accurate"` | `"tier2"` | everyday accurate runs on 64 GB | 7–11 M | 16–26 GB | 1–2 |
+| `"testing"` (default) | `"tier3"` | sweeps and everyday testing; fits 32 GB | 3.5–5.5 M | 8–14 GB | 1.5–3 |
+| `"quick"` | `"tier4"` | checking geometry, boundary conditions and dictionaries | 1.2–2.0 M | 3–6 GB | 2–5 |
+| `"legacy"` | — | re-meshing older cases exactly: the mesh NEMOS built before presets | 3.5–4.5 M | 8–12 GB | ≈ 0.3–4 (estimate) |
+
+¹ Estimates for the example rooms, taken from the specification. They grow with
+the room size and the number of objects.
+
+Names are case-insensitive, and spaces, `-` and `_` are ignored, so `"Tier 2"`
+works. An unknown name raises `ValueError` as soon as `Mesh(...)` runs in your
+script, before SALOME starts. At that point the script prints the preset it will
+build and any overrides. SALOME prints the full parameter set when it meshes.
+
+Each cell below gives the surface size, then the prism layers as total
+thickness / number / growth rate:
+
+| | `quick` | `testing` | `accurate` | `validation` | `legacy` |
+|---|---|---|---|---|---|
+| fineness | 2 | 3 | 3 | 4 | 3 |
+| surface size min–max | 0.02–0.2 m | 0.015–0.16 m | 0.01–0.12 m | 0.005–0.08 m | 0.02–0.2 m |
+| volume size min–max | 0.002–0.1 m | 0.001–0.075 m | 0.001–0.06 m | 0.0005–0.04 m | 0.001–0.075 m |
+| person box / jet / diffuser tip | 35 / 15 / 10 mm | 22 / 10 / 6.5 mm | 18 / 8 / 5 mm | 12 / 6 / 3 mm | 20 / 10 / 6.5 mm |
+| room walls | 80 mm; 51 mm / 6 / 1.30 | 60 mm; 55.4 mm / 8 / 1.28 | 50 mm; 66.5 mm / 10 / 1.25 | 30 mm; 48.5 mm / 13 / 1.20 | 50 mm; 30 mm / 5 / 1.2 |
+| people, tables | 35 mm; 15.3 mm / 6 / 1.30 | 25 mm; 23.5 mm / 9 / 1.28 | 20 mm; 27.1 mm / 12 / 1.25 | 12 mm; 17.8 mm / 14 / 1.20 | 20 mm; 10 mm / 5 / 1.2 |
+| diffuser body | 8 mm; 3.6 mm / 5 / 1.30 | 6 mm; 4.5 mm / 7 / 1.25 | 5 mm; 6.5 mm / 9 / 1.25 | 3 mm; 4.8 mm / 11 / 1.20 | 5 mm; 2.5 mm / 5 / 1.2 |
+| diffuser exit (inlet) | 8 mm | 6 mm | 5 mm | 3 mm | 30 mm |
+| openings (outlet) | 35 mm | 30 mm | 25 mm | 15 mm | 30 mm |
+
+The exact numbers are in `MESH_PRESETS` in [`src/GeoMesh.py`](../src/GeoMesh.py).
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `m2DMaxSize` / `m2DMinSize` | `0.2` / `0.02` | surface element size bounds, m |
-| `m3DMaxSize` / `m3DMinSize` | `0.075` / `0.001` | volume element size bounds, m |
-| `fineness` | `3` | NETGEN fineness: 3 = Fine, 4 = Very Fine |
+| `preset` | `None`, i.e. `"testing"` | the preset — second positional argument or keyword |
+| `m2DMaxSize` / `m2DMinSize` | from the preset | override the surface element size bounds, m |
+| `m3DMaxSize` / `m3DMinSize` | from the preset | override the volume element size bounds, m |
+| `fineness` | from the preset | override the NETGEN fineness: 2 = Moderate, 3 = Fine, 4 = Very Fine |
+
+An override changes only the global it names. Surface sizes, prism layers and
+local refinements always come from the preset.
+
+> **The default changed.** Before presets, `Mesh(room, ...)` built what is now
+> `"legacy"`. A script that passes only global sizes now gets the `"testing"`
+> surface sizes and prism layers, with its own globals on top. Pass `"legacy"`
+> to rebuild an older mesh. Case folders that already contain `Mesh_1.unv` are
+> never re-meshed, so they keep their old mesh either way.
+
+> **Re-copy `GeoMesh.py` into SALOME after updating** — the presets live there.
+> With an outdated copy, SALOME fails with a `TypeError` on the preset.
+
+Sweeping presets with `Manager`, as in
+[`04_sweep_mesh.py`](../examples/04_sweep_mesh.py):
+
+```python
+Mesh_Preset = ["quick", "testing", "accurate"]
+mesh = nemos.Mesh(a, preset=Mesh_Preset)   # one preset per SIM; every SIM meshes
+```
+
+A typo anywhere in the list is reported before the first SIM starts.
 
 ### `mesh.create_mesh(K_mesh=1, export=False, caminho='')`
 
 Computes the mesh. **`export=True` is required** — it is what makes NEMOS inject
 the export path and write `<case>/Mesh_1.unv`. Without it SALOME meshes and then
 throws the result away.
+
+`K_mesh` multiplies the preset's volume max size and its three local volume
+sizes. Surface sizes and prism layers are not scaled.
 
 ### `mesh.check_quality(name_metric, element_type, comparison, threshold, create_group=False)`
 

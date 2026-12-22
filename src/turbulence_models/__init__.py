@@ -3,8 +3,8 @@
 One module per model, each writing the complete set of files that depend on
 the turbulence model (see base.py for what that covers):
 
-  k_epsilon.py    kEpsilon   standard k-epsilon, the original NEMOS case (default)
-  k_omega_sst.py  kOmegaSST  Menter k-omega SST with the model-review fixes F1-F11
+  k_omega_sst.py  kOmegaSST  Menter k-omega SST with the model-review fixes F1-F11 (default)
+  k_epsilon.py    kEpsilon   standard k-epsilon, the original NEMOS case
 
 Users pick one with Simulation(..., turbulenceModel="kOmegaSST").
 
@@ -31,9 +31,9 @@ __all__ = [
     "uniform_scalar",
 ]
 
-DEFAULT_MODEL = KEpsilon.name
+DEFAULT_MODEL = KOmegaSST.name
 
-_MODELS = {model.name: model for model in (KEpsilon(), KOmegaSST())}
+_MODELS = {model.name: model for model in (KOmegaSST(), KEpsilon())}
 
 
 def _key(name):
@@ -58,8 +58,9 @@ def resolve_model_name(raw=None):
     """Canonical model name for a user value.
 
     Case, '-', '_' and spaces are ignored ('k-omega-SST' -> 'kOmegaSST').
-    None or an empty string selects the default, kEpsilon, so configurations
-    written before the option existed keep their meaning.
+    None or an empty string selects the default, kOmegaSST. (State files saved
+    before the option existed are kEpsilon cases: Simulation.load_state says so
+    explicitly instead of relying on this default.)
     """
     valid = ", ".join(repr(name) for name in _MODELS)
     if raw is None or (isinstance(raw, str) and not raw.strip()):
@@ -79,7 +80,7 @@ def get_model(name_or_config=None):
     """The profile for a model name, or for a simulation_config dict.
 
     With a dict, reads turbulenceProperties.model; a missing section or name
-    selects kEpsilon.
+    selects the default, kOmegaSST.
     """
     if isinstance(name_or_config, dict):
         section = name_or_config.get("turbulenceProperties")

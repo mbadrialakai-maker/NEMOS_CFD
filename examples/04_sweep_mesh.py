@@ -2,16 +2,23 @@
 04 - Parameter sweep: mesh refinement
 =====================================
 
-A mesh-independence study. Same room and same boundary conditions in all five
-simulations; only the mesh parameters change.
+A mesh-independence study. Same room and same boundary conditions in all three
+simulations; only the mesh preset changes, coarse to fine:
 
-Because the sweep lists feed the Mesh() call, the shared-mesh optimisation does
+    SIM_0  "quick"     tier 4   ~1.2-2.0 M cells,  3-6 GB peak RAM
+    SIM_1  "testing"   tier 3   ~3.5-5.5 M cells,  8-14 GB
+    SIM_2  "accurate"  tier 2   ~7-11 M cells,    16-26 GB
+
+"validation" (tier 1, 22-35 M cells, 45-80 GB) is left out on purpose: it does
+not fit a 64 GB workstation. Add it to the list only on a larger machine.
+
+Because the sweep list feeds the Mesh() call, the shared-mesh optimisation does
 NOT apply here -- every SIM builds its own mesh in SALOME. This is the slowest
 example in the repository.
 
-Demonstrates : sweeping mesh parameters, fineness levels
-Runtime      : 5 meshes + 5 solver runs -- expect many hours
-Produces     : cases/04_sweep_mesh/SIM_0 .. SIM_4
+Demonstrates : sweeping mesh presets
+Runtime      : 3 meshes + 3 solver runs -- expect many hours
+Produces     : cases/04_sweep_mesh/SIM_0 .. SIM_2
 """
 
 import sys
@@ -31,10 +38,11 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
+	turbulenceModel="kOmegaSST",
 	T_internalField="uniform 300",
 	p_internalField="uniform 101322",
-	k_internalField="uniform 0.001",
-	epsilon_internalField="uniform 1e-5"
+	k_internalField="uniform 3.4e-4",
+	omega_internalField="uniform 0.65"
 )
 
 a = nemos.Room(dx=3.0, dy=3.0, dz=3.0, T_Face=300, name = "Room")
@@ -53,14 +61,12 @@ a.add([b, c, d, e, f])
 #a.add_cilinder(dip=e)
 #a.add_cilinder(dip=f)
 
-# --- Sweep parameters: progressively finer meshes ---------------------------
-Max2D_List = [0.25, 0.25, 0.2, 0.2, 0.15]
-Min2D_List = [0.05, 0.05, 0.04, 0.04, 0.03]
-Max3D_List = [0.075, 0.065, 0.05, 0.05, 0.04]
-Min3D_List = [0.001, 0.001, 0.001, 0.001, 0.001]
-Fineness_List = [3, 3, 3, 4, 4] # 3 - Fine, 4 - Very Fine
+# --- Sweep parameter: one mesh preset per simulation, coarse to fine --------
+# Single values can still override a preset in every SIM (e.g. fineness=4),
+# and the globals can be swept too: m3DMaxSize=[...] next to the presets.
+Mesh_Preset = ["quick", "testing", "accurate"]
 
-mesh = nemos.Mesh(a, m2DMaxSize=Max2D_List, m2DMinSize=Min2D_List, m3DMaxSize=Max3D_List, m3DMinSize=Min3D_List, fineness=Fineness_List)
+mesh = nemos.Mesh(a, preset=Mesh_Preset)
 mesh.create_mesh(export=True)
 mesh.check_quality("AspectRatio", element_type="FACE", comparison=">", threshold=5)
 

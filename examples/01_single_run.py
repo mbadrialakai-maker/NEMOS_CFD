@@ -7,8 +7,8 @@ people, two air diffusers and a circular table, mesh it in SALOME, build the
 OpenFOAM case and run the solver.
 
 Demonstrates : Simulation (recording mode), Room, Person_seated, Dip_type_01,
-               Table_circular, ceiling openings, Mesh, mesh quality check,
-               choosing the turbulence model (turbulenceModel=)
+               Table_circular, ceiling openings, Mesh with a preset, mesh
+               quality check, choosing the turbulence model (turbulenceModel=)
 Runtime      : ~5-15 min for the mesh, hours for the simulation
 Produces     : cases/01_single_run/ with Mesh_1.unv, 0/, constant/, system/,
                residuals.png, log.simulation and a .nemos_done marker
@@ -35,14 +35,14 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
-	# "kEpsilon" (default) or "kOmegaSST". With "kOmegaSST", replace the
-	# epsilon line below by omega_internalField (or drop both turbulence
-	# lines to use that model's defaults) -- see docs/api-reference.md.
-	turbulenceModel="kEpsilon",
+	# "kOmegaSST" (the default) or "kEpsilon". For "kEpsilon", use
+	# k_internalField="uniform 0.001" and replace the omega line below by
+	# epsilon_internalField="uniform 1e-5" -- see docs/api-reference.md.
+	turbulenceModel="kOmegaSST",
 	T_internalField="uniform 300",
 	p_internalField="uniform 101325",
-	k_internalField="uniform 0.001",
-	epsilon_internalField="uniform 1e-5"
+	k_internalField="uniform 3.4e-4",
+	omega_internalField="uniform 0.65"
 )
 a = nemos.Room(dx=3.0, dy=3.0, dz=3.0, T_Face=300, name = "Room")
 b = nemos.Person_seated(x=2.025, z=1.5, theta=0, thickness=0.15, T_Face=304, name = "Person_1")
@@ -59,7 +59,10 @@ a.add_box_volume(person=b, H_Tubo=1.2)
 a.add_box_volume(person=c)
 a.add_cilinder(dip=d)
 a.add_cilinder(dip=e)
-mesh = nemos.Mesh(a, m2DMaxSize=0.2, m2DMinSize=0.02, m3DMaxSize=0.075, m3DMinSize=0.001, fineness=3)
+# Mesh preset: "quick", "testing" (the default), "accurate" or "validation"
+# -- also "tier4" ... "tier1". "legacy" rebuilds the mesh NEMOS made before
+# presets existed. Sizes, prism layers and RAM: docs/api-reference.md.
+mesh = nemos.Mesh(a, "testing")
 mesh.create_mesh(export=True)
 mesh.check_quality("AspectRatio", element_type="FACE", comparison=">", threshold=5)
 

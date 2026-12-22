@@ -28,10 +28,11 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
+	turbulenceModel="kOmegaSST",
 	T_internalField="uniform 301",
 	p_internalField="uniform 101323",
-	k_internalField="uniform 0.001",
-	epsilon_internalField="uniform 1e-5"
+	k_internalField="uniform 3.4e-4",
+	omega_internalField="uniform 0.65"
 )
 a = nemos.Room(dx=4.5, dy=3.0, dz=4.0, T_Face=299, name = "Room")
 b = nemos.Person_seated(x=1.0, z=1.0, thickness=0.15, T_Face=304, name = "Person_1")
@@ -55,7 +56,7 @@ a.insert_floor_opening(x=0.5, z=0.5, d=0.1)
 a.insert_floor_opening(x=3.0, z=0.5, d=0.1)
 a.insert_floor_opening(x=3.0, z=3.5, d=0.1)
 a.add([b, c, d, e, f, g, h, i, j, k, l, m])
-mesh = nemos.Mesh(a, m2DMaxSize=0.2, m2DMinSize=0.02, m3DMaxSize=0.075, m3DMinSize=0.001, fineness=3)
+mesh = nemos.Mesh(a, "testing")
 mesh.create_mesh(export=True)
 
 case = nemos.run(sim)

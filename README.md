@@ -23,7 +23,7 @@ p1   = nemos.Person_seated(x=2.025, z=1.5, T_Face=304, name="Person_1")
 dip1 = nemos.Dip_type_01(x=2.025, y=1.0, z=1.5, V_Flow=-1.2, T_Flow=291, name="Dip_1")
 room.add([p1, dip1])
 
-mesh = nemos.Mesh(room, m3DMaxSize=0.075, fineness=3)
+mesh = nemos.Mesh(room, "testing")      # or "quick", "accurate", "validation"
 mesh.create_mesh(export=True)
 
 nemos.run(sim)          # SALOME -> OpenFOAM -> solver, all of it
@@ -47,9 +47,13 @@ nemos.run(sim)          # SALOME -> OpenFOAM -> solver, all of it
   simulation per entry, reusing the mesh when the geometry does not change.
 - **Resumable** — every stage is gated on an artifact on disk. Re-running skips
   what is already done, and the solver continues from its last written timestep.
-- **Two turbulence models** — standard k-ε (the default) or k-ω SST with the
-  fixes from the model review, picked with `turbulenceModel="kOmegaSST"` in
-  the `Simulation(...)` call. See
+- **Mesh presets** — four tiers, from a quick check to validation grade,
+  chosen with `nemos.Mesh(a, "accurate")`. Each sets surface sizes, local
+  refinement and prism layers sized for wall-resolved k-ω SST. `"testing"` is
+  the default; see [docs/api-reference.md](docs/api-reference.md#meshing).
+- **Two turbulence models** — k-ω SST with the fixes from the model review
+  (the default) or standard k-ε, picked with `turbulenceModel=` in the
+  `Simulation(...)` call. See
   [docs/api-reference.md](docs/api-reference.md#turbulence-models).
 - **Boundary conditions from the geometry** — set `T_Face` on a person or
   `T_Flow`/`V_Flow` on a diffuser and the matching OpenFOAM patch conditions are
@@ -126,8 +130,8 @@ against your machine:
 
 | What | Where | Default |
 |---|---|---|
-| SALOME launcher | `DEFAULT_SALOME_EXE`, [src/Simulation.py:16](src/Simulation.py#L16) | `c:\SALOME-9.15.0\run_salome.bat` |
-| OpenFOAM environment | [src/Simulation.py:799](src/Simulation.py#L799) and [:927](src/Simulation.py#L927) | `/usr/lib/openfoam/openfoam2312/etc/bashrc` |
+| SALOME launcher | `DEFAULT_SALOME_EXE`, [src/Simulation.py:18](src/Simulation.py#L18) | `c:\SALOME-9.15.0\run_salome.bat` |
+| OpenFOAM environment | [src/Simulation.py:801](src/Simulation.py#L801) and [:929](src/Simulation.py#L929) | `/usr/lib/openfoam/openfoam2312/etc/bashrc` |
 
 The SALOME path can also be overridden per call without editing anything:
 
@@ -156,6 +160,7 @@ sim = nemos.Simulation(
     case_path=str(CASE_PATH),
     startTime=0, endTime=20, delta=0.1, writeInterval=3,
     parallel="Y", cores=4,
+    turbulenceModel="kOmegaSST",   # the default; or "kEpsilon"
     T_internalField="uniform 300",
     p_internalField="uniform 101322",
 )
@@ -169,8 +174,7 @@ f = nemos.Table_circular(x=1.5, y=0.6, z=1.5, T_Face=300, name="Table")
 a.insert_ceiling_opening(x=0.5, z=2.5, d=0.1)
 a.add([b, c, d, f])
 
-mesh = nemos.Mesh(a, m2DMaxSize=0.2, m2DMinSize=0.02,
-                  m3DMaxSize=0.075, m3DMinSize=0.001, fineness=3)
+mesh = nemos.Mesh(a, "testing")   # mesh preset: "quick", "testing", "accurate", "validation"
 mesh.create_mesh(export=True)
 
 case = nemos.run(sim)
@@ -215,6 +219,7 @@ NEMOS_CFD/
 │   ├── Manager.py                  parameter sweeps
 │   ├── GeoMesh.py                  SALOME-side geometry/mesh engine
 │   ├── turbulence_models/          one module per turbulence model (k-ε, k-ω SST)
+│   ├── mesh_presets.py             host-side check of the mesh presets in GeoMesh.py
 │   ├── NEMOS_SimulationAnalysis.py post-processing (slices, probes, export)
 │   └── NEMOS_MeshAnalysis.py       mesh-focused analysis
 ├── examples/                       nine runnable scripts, numbered

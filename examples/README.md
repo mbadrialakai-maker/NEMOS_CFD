@@ -18,10 +18,10 @@ from WSL.
 
 | # | Script | Drives | What it adds | Rough runtime |
 |---|---|---|---|---|
-| 01 | [01_single_run.py](01_single_run.py) | `Simulation` | The whole pipeline end to end: room, people, diffusers, table, mesh, solver. Also where to choose the turbulence model (`turbulenceModel=`). **Start here.** | ~15–40 min |
+| 01 | [01_single_run.py](01_single_run.py) | `Simulation` | The whole pipeline end to end: room, people, diffusers, table, mesh, solver. Also where to choose the turbulence model (`turbulenceModel=`) and the mesh preset. **Start here.** | ~15–40 min |
 | 02 | [02_classroom.py](02_classroom.py) | `Simulation` | A bigger, busier room; `Dip_type_00`, rectangular tables, floor openings | longer than 01 |
 | 03 | [03_sweep_conditions.py](03_sweep_conditions.py) | `Manager` | 5 runs varying boundary conditions; meshes once and shares it | hours |
-| 04 | [04_sweep_mesh.py](04_sweep_mesh.py) | `Manager` | 5 runs varying mesh refinement — a mesh-independence study; meshes 5 times | many hours |
+| 04 | [04_sweep_mesh.py](04_sweep_mesh.py) | `Manager` | 3 runs, one per mesh preset (`quick` → `testing` → `accurate`) — a mesh-independence study; meshes 3 times | many hours |
 | 05 | [05_import_mesh.py](05_import_mesh.py) | `Simulation` | Reuses example 01's mesh instead of remeshing | solver only |
 | 06 | [06_analysis.py](06_analysis.py) | `NEMOS_SimulationAnalysis` | Post-processing: slices, point sampling, 2D/3D regularisation | minutes |
 | 07 | [07_analysis_full.py](07_analysis_full.py) | `NEMOS_SimulationAnalysis` | Everything in 06 plus the probe/time-history API | minutes |
@@ -30,8 +30,11 @@ from WSL.
 
 ## Notes before you run one
 
-- **01 is the only cheap one.** 03 and 04 each run five full simulations back to
-  back. Do not start them to "see if it works" — run 01 for that.
+- **Every example uses k-ω SST** (`turbulenceModel="kOmegaSST"`) and, apart from
+  the preset sweep in 04, the tier 3 mesh (`"testing"`) — the library defaults.
+  Example 01 shows what to change for k-ε.
+- **01 is the only cheap one.** 03 runs five full simulations back to back and 04
+  three. Do not start them to "see if it works" — run 01 for that.
 - **Everything is resumable.** Re-running a script skips stages whose artifacts
   already exist and the solver continues from its last written timestep. To force
   a clean redo, delete `.nemos_done` in the case folder (and `Mesh_1.unv`, `0/`,

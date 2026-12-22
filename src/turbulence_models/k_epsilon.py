@@ -1,4 +1,4 @@
-"""Standard k-epsilon profile ("kEpsilon"): the case NEMOS has always written.
+"""Standard k-epsilon profile ("kEpsilon"): the original NEMOS case.
 
 Every template in this module was moved verbatim from Simulation.py, so a
 kEpsilon case is byte-for-byte the case NEMOS wrote before turbulence models

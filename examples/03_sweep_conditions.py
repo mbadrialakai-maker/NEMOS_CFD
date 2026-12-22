@@ -34,10 +34,11 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
+	turbulenceModel="kOmegaSST",
 	T_internalField="uniform 300",
 	p_internalField="uniform 101322",
-	k_internalField="uniform 0.001",
-	epsilon_internalField="uniform 1e-5"
+	k_internalField="uniform 3.4e-4",
+	omega_internalField="uniform 0.65"
 )
 
 # --- Sweep parameters: one value per simulation, all lists the same length ---
@@ -64,7 +65,7 @@ a.add([b, c, d, e, f])
 #a.add_box_volume(person=d)
 #a.add_cilinder(dip=e)
 #a.add_cilinder(dip=f)
-mesh = nemos.Mesh(a, m2DMaxSize=0.2, m2DMinSize=0.02, m3DMaxSize=0.075, m3DMinSize=0.001, fineness=3)
+mesh = nemos.Mesh(a, "testing")
 mesh.create_mesh(export=True)
 mesh.check_quality("AspectRatio", element_type="FACE", comparison=">", threshold=5)
 

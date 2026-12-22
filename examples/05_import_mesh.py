@@ -39,10 +39,11 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
+	turbulenceModel="kOmegaSST",
 	T_internalField="uniform 300",
 	p_internalField="uniform 101322",
-	k_internalField="uniform 0.001",
-	epsilon_internalField="uniform 1e-5"
+	k_internalField="uniform 3.4e-4",
+	omega_internalField="uniform 0.65"
 )
 a = nemos.Room(dx=3.0, dy=3.0, dz=3.0, T_Face=300, name = "Room")
 b = nemos.Person_seated(x=2.025, z=1.5, theta=0, thickness=0.15, T_Face=304, name = "Person_1")

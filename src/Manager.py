@@ -5,6 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Mesh preset names, read from GeoMesh.py, to check Mesh(...) before any SIM runs.
+import mesh_presets
+
 _ACTIVE_SIMULATION = None
 
 
@@ -98,6 +101,11 @@ class Simulation:
 
     def _register_object(self, obj, class_name: str, args, kwargs):
         kwargs = dict(kwargs)
+        if class_name == "Mesh":
+            # Checks every preset of a sweep now, not when its SIM starts.
+            summary = mesh_presets.check_mesh_call(args, kwargs, allow_sweep=True)
+            if summary:
+                print(summary)
         name_value = kwargs.get("name")
         base_name = str(name_value).strip() if name_value is not None else class_name.lower()
         var_name = self._reserve_var_name(base_name)

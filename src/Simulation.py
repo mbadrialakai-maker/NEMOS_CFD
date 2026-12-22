@@ -11,6 +11,8 @@ from pathlib import Path
 
 # Model-dependent OpenFOAM files (one module per turbulence model): src/turbulence_models/
 import turbulence_models
+# Mesh preset names, read from GeoMesh.py, to check Mesh(...) before SALOME starts.
+import mesh_presets
 
 _ACTIVE_SIMULATION = None
 DEFAULT_SALOME_EXE = r"c:\SALOME-9.15.0\run_salome.bat"
@@ -1553,6 +1555,13 @@ class Simulation:
         kwargs = dict(kwargs)
         name_value = kwargs.get("name")
 
+        if class_name == "Mesh":
+            # An unknown preset fails here, before SALOME starts; the summary
+            # shows which preset (and overrides) SALOME will build.
+            summary = mesh_presets.check_mesh_call(args, kwargs)
+            if summary:
+                print(summary)
+
         required_name = class_name in {
             "Room",
             "Person_seated",
@@ -1942,7 +1951,12 @@ class Simulation:
         data = json.loads(state_path.read_text(encoding="utf-8"))
         # user_script_path=None -> modo de gravacao; nao le nenhum script.
         sim = cls(case_path=str(case_path))
-        sim.simulation_config = data.get("simulation_config", sim.simulation_config)
+        config = data.get("simulation_config", sim.simulation_config)
+        # A state saved before turbulence models were selectable has no
+        # turbulenceProperties: that case is kEpsilon, whatever the default is now.
+        if isinstance(config, dict) and "turbulenceProperties" not in config:
+            config["turbulenceProperties"] = {"model": "kEpsilon"}
+        sim.simulation_config = config
         sim.object_simulation = data.get("object_simulation", {})
         sim.object_types = data.get("object_types", {})
         sim.object_classes = data.get("object_classes", {})

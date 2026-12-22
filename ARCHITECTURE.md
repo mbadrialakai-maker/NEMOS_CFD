@@ -20,7 +20,7 @@ There are **two layers**, and this is the single most important thing to underst
 
 | Layer | Files | Runs where | Job |
 |---|---|---|---|
-| **Host / driver** | `src/Simulation.py`, `src/Manager.py`, `src/turbulence_models/` | normal CPython (Windows) | *Records* the user's geometry calls into a text "machine script", generates the OpenFOAM case files (model-dependent ones from a turbulence model profile), and orchestrates SALOME + WSL subprocesses. |
+| **Host / driver** | `src/Simulation.py`, `src/Manager.py`, `src/turbulence_models/`, `src/mesh_presets.py` | normal CPython (Windows) | *Records* the user's geometry calls into a text "machine script", generates the OpenFOAM case files (model-dependent ones from a turbulence model profile), and orchestrates SALOME + WSL subprocesses. |
 | **SALOME engine** | `src/GeoMesh.py` (installed into SALOME's `site-packages`) | SALOME's embedded Python | *Actually builds* the geometry and mesh using SALOME's `GEOM`/`SMESH` APIs. |
 
 The host-side classes `Room`, `Person_seated`, `Dip_type_01`, `Mesh`, etc. in
@@ -86,7 +86,7 @@ user script's `simulation_config` literal:
 - `controlDict`: `startTime`, `endTime`, `deltaT`/`delta`, `writeInterval`
 - `decomposeParDict`: `parallel` ("Y"/"N"), `cores` (even int ≥ 2, default 4; validated by
   `_resolve_cores` at construction when parallel)
-- `turbulenceProperties`: `model` (`"kEpsilon"` default, or `"kOmegaSST"`; validated and
+- `turbulenceProperties`: `model` (`"kOmegaSST"` default, or `"kEpsilon"`; validated and
   canonicalised by `turbulence_models.resolve_model_name` at construction)
 - `fields`: `U/T/p/k/epsilon/omega` → `internalField` (and `U.value`). The k/epsilon/omega
   defaults are **not** in `DEFAULT_SIMULATION_CONFIG`: `_normalize_simulation_config` fills
@@ -122,6 +122,12 @@ V_Flow, metabolic_heat_W, emissivity, …). Everything else stays a geometry arg
 - The recorded script's **first line is `import GeoMesh as nemos`** — i.e. the machine script
   is meant to run against the SALOME-side engine, not this host module.
 - `mesh.create_mesh(export=True)` auto-injects the export path `<case>/Mesh_1.unv`.
+- Recording `Mesh(...)` checks its preset (2nd positional argument or `preset=`):
+  `mesh_presets.check_mesh_call` reads `MESH_PRESETS` from `src/GeoMesh.py` with
+  `ast.literal_eval` (GeoMesh cannot be imported outside SALOME), raises `ValueError`
+  on an unknown name before SALOME starts, and prints the preset summary. Manager does
+  the same at record time for every element of a preset sweep list. The recorded line
+  is unchanged; SALOME resolves the name again in `GeoMesh.Mesh`.
 
 ### 3.5 Execution engine classes
 - **`OpenFOAMCase`** — directory structure (`constant/`, `constant/polyMesh/`, `0/`, `system/`)
@@ -159,7 +165,8 @@ V_Flow, metabolic_heat_W, emissivity, …). Everything else stays a geometry arg
 - **`Simulation.save_state()`** dumps `simulation_config`, `object_simulation`, `object_types`,
   `object_classes` to `<case>/.nemos_state.json` (all JSON-safe).
 - **`Simulation.load_state(case_path)`** (classmethod) rebuilds a `Simulation` from that file
-  in recording mode with `_loaded=True`.
+  in recording mode with `_loaded=True`. A state without `turbulenceProperties` (saved before
+  turbulence models were selectable) is loaded as kEpsilon, not as today's default.
 - **`resume(case_path)`** (module function): `load_state` → `run`. Early-returns if `.nemos_done`
   exists. **Limitation:** it cannot rebuild the SALOME geometry (that needs the original object
   calls), so resume-by-folder requires `Mesh_1.unv` to already exist — i.e. the common
@@ -172,16 +179,17 @@ model, selected by `turbulenceProperties.model` (`turbulenceModel=` kwarg):
 
 | Module | Model | What it writes |
 |---|---|---|
-| `k_epsilon.py` | `KEpsilon` — `"kEpsilon"`, the default | the original NEMOS case; its templates were moved verbatim from `Simulation.py`, so its output is byte-identical to earlier versions — **do not reformat those strings**, the indentation inside the triple quotes is part of the files |
-| `k_omega_sst.py` | `KOmegaSST` — `"kOmegaSST"` | the reviewed base case (model review F1–F11): SST + real air properties, second-order schemes, opening/inlet fixes, `buoyancyTurbSource`, monitors |
+| `k_epsilon.py` | `KEpsilon` — `"kEpsilon"` | the original NEMOS case; its templates were moved verbatim from `Simulation.py`, so its output is byte-identical to earlier versions — **do not reformat those strings**, the indentation inside the triple quotes is part of the files |
+| `k_omega_sst.py` | `KOmegaSST` — `"kOmegaSST"`, the default | the reviewed base case (model review F1–F11): SST + real air properties, second-order schemes, opening/inlet fixes, `buoyancyTurbSource`, monitors |
 
 `base.py` defines the interface (`TurbulenceModel`): `name`, `dissipation_field`,
 `default_fields`, `constant_files()`, `system_files(start, end, deltaT, writeInterval)`,
 `fields_config(fields_cfg)`, `boundary_condition(field, ctx)`, `render_field_file(...)`, plus
 `PatchContext` and the shared helpers `foam_file()` / `uniform_scalar()`. `__init__.py` holds
-the registry: `get_model(name_or_config)` (a missing name means kEpsilon, so old
-`.nemos_state.json` files keep working) and `resolve_model_name` (case, `-`, `_` and spaces
-ignored; unknown names raise `ValueError`).
+the registry: `get_model(name_or_config)` (a missing name selects the default, kOmegaSST)
+and `resolve_model_name` (case, `-`, `_` and spaces ignored; unknown names raise
+`ValueError`). `Simulation.load_state` maps a `.nemos_state.json` saved before the option
+existed (no `turbulenceProperties`) to kEpsilon, so those cases resume as what they are.
 
 The split of responsibilities: `Simulation.py` keeps everything model-independent — folders,
 `decomposeParDict`, `caso.foam`, patch classification and the per-object values (resolved into
@@ -222,8 +230,8 @@ Manager turns one templated script into **N simulations**, one per index of the 
 ## 5. Entry-point scripts & the resume scripts
 
 All runnable scripts live in `examples/`; each inserts `src/` on `sys.path` itself,
-so they run from any working directory. `src/` holds only the five library modules and the
-`turbulence_models/` package (§3.7).
+so they run from any working directory. `src/` holds only the library: the five modules,
+`mesh_presets.py` and the `turbulence_models/` package (§3.7).
 
 - `examples/01_single_run.py` — single run (recording mode): define `Simulation(...)`, build
   Room/People/Dips/Table/Mesh, `mesh.create_mesh(export=True)`, then `nemos.run(sim)`.
@@ -271,8 +279,8 @@ For a sweep, the root also holds `SIM_0..N/` (each like above), `scripts/script_
 - Every geometry object **requires `name=`**; patch names in OpenFOAM derive from it.
 - Sweep lists must be **equal length and non-empty**.
 - The mesh file must be named **`Mesh_1.unv`**.
-- **Solver**: `buoyantSimpleFoam` (steady, buoyant), Boussinesq, RAS `kEpsilon` (default) or
-  `kOmegaSST` (`turbulenceModel=`, §3.7). Parallel uses
+- **Solver**: `buoyantSimpleFoam` (steady, buoyant), Boussinesq, RAS `kOmegaSST` (default) or
+  `kEpsilon` (`turbulenceModel=`, §3.7). Parallel uses
   `cores` subdomains (default 4) with the `scotch` method (`numberOfSubdomains <cores>`,
   `mpirun -np <cores>`).
 - **Hardcoded environment paths**: SALOME at `c:\SALOME-9.15.0\run_salome.bat`; OpenFOAM under
@@ -284,6 +292,12 @@ For a sweep, the root also holds `SIM_0..N/` (each like above), `scripts/script_
 - **A case folder belongs to one turbulence model.** `0/epsilon` vs `0/omega` tells which;
   `setup_workflow` raises before rewriting anything when the configured model differs
   (`OpenFOAMCase.check_turbulence_model`). It never deletes files.
+- **Mesh presets** live in `GeoMesh.MESH_PRESETS` (tiers `validation`/`accurate`/`testing`/`quick`,
+  plus `legacy`); `DEFAULT_MESH_PRESET = "testing"` applies when `Mesh(room)` gets none.
+  Keep both plain literals: `src/mesh_presets.py` reads them with `ast`, and its
+  `resolve_preset` must follow the same naming rule as `GeoMesh.resolve_mesh_preset`.
+  `"legacy"` makes exactly the SALOME calls of the pre-preset `create_mesh` — treat any
+  change to it as a regression.
 - **kEpsilon output is byte-identical to the pre-profile code.** Treat a diff in a generated
   kEpsilon case as a regression.
 - **Y is the vertical axis.** `Room(dy=...)` is the height; `x`/`z` are the floor plane.
@@ -307,7 +321,7 @@ mechanism, or SALOME.
 Both expose a `LoadSimulation(sim_path, time_step=None)` class built on
 `pv.OpenFOAMReader`, and both require **`<case>/caso.foam`** — an empty marker
 file, ParaView's convention for opening a case directory. `OpenFOAMCase` writes it
-during setup ([Simulation.py:238](src/Simulation.py#L238)); older cases predate
+during setup ([Simulation.py:240](src/Simulation.py#L240)); older cases predate
 that and need it created by hand.
 
 Three things to know before touching them:

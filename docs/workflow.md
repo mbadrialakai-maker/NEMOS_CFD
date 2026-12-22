@@ -10,7 +10,7 @@ Every single-simulation script has the same four parts:
 ```python
 sim  = nemos.Simulation(case_path=..., **config)   # 1. configure
 a    = nemos.Room(...); a.add([...])               # 2. describe the geometry
-mesh = nemos.Mesh(a, ...); mesh.create_mesh(export=True)   # 3. describe the mesh
+mesh = nemos.Mesh(a, "testing"); mesh.create_mesh(export=True)   # 3. describe the mesh
 case = nemos.run(sim)                              # 4. execute everything
 ```
 
@@ -118,7 +118,8 @@ Two convenience entry points exist for when you do not want to re-run the script
 
 > **Editing a script does not invalidate anything.** The gates ask only whether
 > an artifact exists, never whether it still matches your script. After changing
-> geometry, delete `Mesh_1.unv` — otherwise you will solve the old room.
+> geometry or the mesh preset, delete `Mesh_1.unv` and `constant/polyMesh/` (the
+> "everything" row above) — otherwise you will solve the old mesh.
 
 ### Switching the turbulence model
 

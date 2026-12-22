@@ -1,5 +1,7 @@
+import copy
 import math
 import inspect
+import re
 import sys
 import time
 
@@ -471,30 +473,220 @@ class Room:
             salome.sg.updateObjBrowser()
 
 
+# ---------------------------------------------------------------------------
+# Mesh presets
+# ---------------------------------------------------------------------------
+# The four tiers of mesh_specifications_for_k_omega_sst.txt, plus "legacy",
+# the mesh NEMOS built before presets existed. The tiers suit both turbulence
+# models. Each preset gives:
+#   - the NETGEN globals: fineness and the 2D/3D min and max element size (m);
+#   - volume: local volume sizes (m) of the person boxes (add_box_volume), jet
+#     cylinders and diffuser tips (add_cilinder); multiplied by K_mesh;
+#   - surface: per face-group type, the surface element size (m) and the prism
+#     layers passed to ViscousLayers as (total thickness m, number of layers,
+#     growth rate), or None for no prism layers;
+#   - estimate: cells and peak RAM for the example rooms, from the spec.
+#
+# Keep DEFAULT_MESH_PRESET and MESH_PRESETS plain literals: the host side
+# (src/mesh_presets.py) reads them with ast.literal_eval to check preset names
+# before SALOME starts.
+DEFAULT_MESH_PRESET = "testing"
+
+MESH_PRESETS = {
+    # Tier 1: benchmark validation and the finest grid of a mesh study.
+    "validation": {
+        "tier": 1,
+        "estimate": "22-35 M cells, 45-80 GB peak RAM (beyond a 64 GB workstation)",
+        "fineness": 4,
+        "m2DMaxSize": 0.080,
+        "m2DMinSize": 0.005,
+        "m3DMaxSize": 0.040,
+        "m3DMinSize": 0.0005,
+        "volume": {"box": 0.012, "cilinder": 0.006, "ponta": 0.003},
+        "surface": {
+            "wall": {"size": 0.030, "layers": (0.0485, 13, 1.20)},
+            "person": {"size": 0.012, "layers": (0.0178, 14, 1.20)},
+            "table": {"size": 0.012, "layers": (0.0178, 14, 1.20)},
+            "dip": {"size": 0.003, "layers": (0.0048, 11, 1.20)},
+            "inlet": {"size": 0.003, "layers": None},
+            "outlet": {"size": 0.015, "layers": None},
+        },
+    },
+    # Tier 2: everyday accurate runs on a 64 GB workstation.
+    "accurate": {
+        "tier": 2,
+        "estimate": "7-11 M cells, 16-26 GB peak RAM",
+        "fineness": 3,
+        "m2DMaxSize": 0.120,
+        "m2DMinSize": 0.010,
+        "m3DMaxSize": 0.060,
+        "m3DMinSize": 0.001,
+        "volume": {"box": 0.018, "cilinder": 0.008, "ponta": 0.005},
+        "surface": {
+            "wall": {"size": 0.050, "layers": (0.0665, 10, 1.25)},
+            "person": {"size": 0.020, "layers": (0.0271, 12, 1.25)},
+            "table": {"size": 0.020, "layers": (0.0271, 12, 1.25)},
+            "dip": {"size": 0.005, "layers": (0.0065, 9, 1.25)},
+            "inlet": {"size": 0.005, "layers": None},
+            "outlet": {"size": 0.025, "layers": None},
+        },
+    },
+    # Tier 3 (default): sweeps and everyday testing, fits 32 GB.
+    "testing": {
+        "tier": 3,
+        "estimate": "3.5-5.5 M cells, 8-14 GB peak RAM",
+        "fineness": 3,
+        "m2DMaxSize": 0.160,
+        "m2DMinSize": 0.015,
+        "m3DMaxSize": 0.075,
+        "m3DMinSize": 0.001,
+        "volume": {"box": 0.022, "cilinder": 0.010, "ponta": 0.0065},
+        "surface": {
+            "wall": {"size": 0.060, "layers": (0.0554, 8, 1.28)},
+            "person": {"size": 0.025, "layers": (0.0235, 9, 1.28)},
+            "table": {"size": 0.025, "layers": (0.0235, 9, 1.28)},
+            "dip": {"size": 0.006, "layers": (0.0045, 7, 1.25)},
+            "inlet": {"size": 0.006, "layers": None},
+            "outlet": {"size": 0.030, "layers": None},
+        },
+    },
+    # Tier 4: fast checks of geometry, boundary conditions and dictionaries.
+    "quick": {
+        "tier": 4,
+        "estimate": "1.2-2.0 M cells, 3-6 GB peak RAM",
+        "fineness": 2,
+        "m2DMaxSize": 0.200,
+        "m2DMinSize": 0.020,
+        "m3DMaxSize": 0.100,
+        "m3DMinSize": 0.002,
+        "volume": {"box": 0.035, "cilinder": 0.015, "ponta": 0.010},
+        "surface": {
+            "wall": {"size": 0.080, "layers": (0.0510, 6, 1.30)},
+            "person": {"size": 0.035, "layers": (0.0153, 6, 1.30)},
+            "table": {"size": 0.035, "layers": (0.0153, 6, 1.30)},
+            "dip": {"size": 0.008, "layers": (0.0036, 5, 1.30)},
+            "inlet": {"size": 0.008, "layers": None},
+            "outlet": {"size": 0.035, "layers": None},
+        },
+    },
+    # Not a tier: the values create_mesh hard-coded before presets existed,
+    # kept so that earlier cases can be meshed again exactly.
+    "legacy": {
+        "tier": None,
+        "estimate": "3.5-4.5 M cells, 8-12 GB RAM (the pre-preset mesh, 5 prism layers)",
+        "fineness": 3,
+        "m2DMaxSize": 0.2,
+        "m2DMinSize": 0.02,
+        "m3DMaxSize": 0.075,
+        "m3DMinSize": 0.001,
+        "volume": {"box": 0.02, "cilinder": 0.01, "ponta": 0.0065},
+        "surface": {
+            "wall": {"size": 0.050, "layers": (0.030, 5, 1.2)},
+            "person": {"size": 0.02, "layers": (0.01, 5, 1.2)},
+            "table": {"size": 0.02, "layers": (0.01, 5, 1.2)},
+            "dip": {"size": 0.005, "layers": (0.0025, 5, 1.2)},
+            "inlet": {"size": 0.03, "layers": None},
+            "outlet": {"size": 0.03, "layers": None},
+        },
+    },
+}
+
+
+def resolve_mesh_preset(name):
+    """Canonical name of a mesh preset.
+
+    Case, spaces, '-' and '_' are ignored, and 'tier1' ... 'tier4' select the
+    tiers. Keep this rule in sync with resolve_preset() in src/mesh_presets.py.
+    """
+    key = re.sub(r"[\s_\-]", "", str(name)).lower()
+    for preset_name, preset in MESH_PRESETS.items():
+        if key == preset_name:
+            return preset_name
+        if preset["tier"] is not None and key == "tier" + str(preset["tier"]):
+            return preset_name
+    valid = ", ".join(repr(preset_name) for preset_name in MESH_PRESETS)
+    raise ValueError(
+        "Unknown mesh preset %r. Valid presets: %s (or 'tier1' ... 'tier4')." % (name, valid)
+    )
+
+
 class Mesh:
 
     def __init__(
         self,
         room,
-        m2DMaxSize=0.2,
-        m2DMinSize=0.02,
-        m3DMaxSize=0.075,
-        m3DMinSize=0.001,
-        fineness=3,
+        preset=None,
+        m2DMaxSize=None,
+        m2DMinSize=None,
+        m3DMaxSize=None,
+        m3DMinSize=None,
+        fineness=None,
     ):
+        """Mesh of `room`, built from a preset.
 
+        preset: "validation", "accurate", "testing", "quick" (or "tier1" ...
+        "tier4"), or "legacy". None selects DEFAULT_MESH_PRESET. The five
+        global arguments, when given, override the preset's values.
+        """
         self.room = room
-        self.m2DMaxSize = m2DMaxSize
-        self.m2DMinSize = m2DMinSize
-        self.m3DMaxSize = m3DMaxSize
-        self.m3DMinSize = m3DMinSize
-        self.fineness = fineness
+        if preset is None:
+            preset = DEFAULT_MESH_PRESET
+        self.preset = resolve_mesh_preset(preset)
+        self.params = copy.deepcopy(MESH_PRESETS[self.preset])
+        self.overrides = {}
+        for key, value in (
+            ("m2DMaxSize", m2DMaxSize),
+            ("m2DMinSize", m2DMinSize),
+            ("m3DMaxSize", m3DMaxSize),
+            ("m3DMinSize", m3DMinSize),
+            ("fineness", fineness),
+        ):
+            if value is not None:
+                self.params[key] = value
+                self.overrides[key] = value
+        self.m2DMaxSize = self.params["m2DMaxSize"]
+        self.m2DMinSize = self.params["m2DMinSize"]
+        self.m3DMaxSize = self.params["m3DMaxSize"]
+        self.m3DMinSize = self.params["m3DMinSize"]
+        self.fineness = self.params["fineness"]
         self.salome_env = room.salome_env
         self.geom = self.salome_env.geompy
         self.smesh_builder = smeshBuilder.New()
         self.mesh = None
 
+    def describe(self, K_mesh=1):
+        """Summary of the parameters this mesh is built with."""
+        p = self.params
+        tier = "tier %s" % p["tier"] if p["tier"] is not None else "not a tier"
+        lines = ["Mesh preset: %s (%s) - %s" % (self.preset, tier, p["estimate"])]
+        if self.overrides:
+            lines.append(
+                "  overrides: " + ", ".join("%s=%s" % item for item in self.overrides.items())
+            )
+        lines.append(
+            "  globals: fineness %s, surface %s-%s m, volume %s-%s m"
+            % (p["fineness"], p["m2DMinSize"], p["m2DMaxSize"], p["m3DMinSize"], p["m3DMaxSize"])
+        )
+        v = p["volume"]
+        lines.append(
+            "  local volume sizes: box %s, cilinder %s, ponta %s m"
+            % (v["box"], v["cilinder"], v["ponta"])
+        )
+        if K_mesh != 1:
+            lines.append("  K_mesh = %s multiplies the volume max size and the local volume sizes" % K_mesh)
+        for group, surface in p["surface"].items():
+            if surface["layers"] is None:
+                lines.append("  %-7s %s m surface, no prism layers" % (group, surface["size"]))
+            else:
+                total, n_layers, growth = surface["layers"]
+                lines.append(
+                    "  %-7s %s m surface, %s prism layers (%s m, growth %s)"
+                    % (group, surface["size"], n_layers, total, growth)
+                )
+        return "\n".join(lines)
+
     def create_mesh(self, K_mesh=1, export=False, caminho=''):
+        print(self.describe(K_mesh))
         smesh = smeshBuilder.New()
         self.smesh=smesh
         inicio = time.time()
@@ -529,79 +721,41 @@ class Mesh:
         NETGEN_3D_Parameters_1.SetElemSizeWeight(1.51004e-311)
         NETGEN_3D_Parameters_1.SetCheckChartBoundary(224)
 
+        # Local volume sizes from the preset, scaled by K_mesh as before.
+        volume = self.params["volume"]
         for box in self.room.boxList:
-            NETGEN_3D_Parameters_1.SetLocalSizeOnShape(box, 0.02 * K_mesh)
+            NETGEN_3D_Parameters_1.SetLocalSizeOnShape(box, volume["box"] * K_mesh)
         for cilinder in self.room.CilinderList:
-            NETGEN_3D_Parameters_1.SetLocalSizeOnShape(cilinder, 0.01 * K_mesh)
+            NETGEN_3D_Parameters_1.SetLocalSizeOnShape(cilinder, volume["cilinder"] * K_mesh)
         for ponta in self.room.PontaList:
-            NETGEN_3D_Parameters_1.SetLocalSizeOnShape(ponta, 0.0065 * K_mesh)
+            NETGEN_3D_Parameters_1.SetLocalSizeOnShape(ponta, volume["ponta"] * K_mesh)
 
-        # Parâmetros: Objects
+        # Parâmetros: Objects -- surface size and prism layers per face-group
+        # type (wall, person, table, dip, inlet, outlet) from the preset.
         Viscous_Layers = []
         Groups = []
         Names = []
+        surfaces = self.params["surface"]
 
         for i in range(len(self.room.faces_groups)):
             f_grp = self.room.faces_groups[i]
             f_type, f_patch_name = self.room.faces_names_groups[i]
 
-            if f_type == 'dip':
-                NETGEN_2D_Parameters_1.SetLocalSizeOnShape(f_grp, 0.005)
+            surface = surfaces.get(f_type)
+            if surface is None:
+                continue
+
+            NETGEN_2D_Parameters_1.SetLocalSizeOnShape(f_grp, surface["size"])
+            if surface["layers"] is not None:
+                thickness, n_layers, growth = surface["layers"]
                 v_layer = NETGEN_3D.ViscousLayers(
-                    0.0025, 5, 1.2, f_grp, 0, smeshBuilder.SURF_OFFSET_SMOOTH
+                    thickness, n_layers, growth, f_grp, 0, smeshBuilder.SURF_OFFSET_SMOOTH
                 )
                 Viscous_Layers.append(v_layer)
-                Groups.append(Mesh_1.GroupOnGeom(
-                    f_grp, f_patch_name, SMESH.FACE)
-                )
-                Names.append(f_patch_name)
-
-            elif f_type == 'person':
-                NETGEN_2D_Parameters_1.SetLocalSizeOnShape(f_grp, 0.02)
-                v_layer = NETGEN_3D.ViscousLayers(
-                    0.01, 5, 1.2, f_grp, 0, smeshBuilder.SURF_OFFSET_SMOOTH
-                )
-                Viscous_Layers.append(v_layer)
-                Groups.append(Mesh_1.GroupOnGeom(
-                    f_grp, f_patch_name, SMESH.FACE)
-                )
-                Names.append(f_patch_name)
-
-            elif f_type == 'wall':
-                NETGEN_2D_Parameters_1.SetLocalSizeOnShape(f_grp, 0.050)
-                v_layer = NETGEN_3D.ViscousLayers(
-                    0.030, 5, 1.2, f_grp, 0, smeshBuilder.SURF_OFFSET_SMOOTH
-                )
-                Viscous_Layers.append(v_layer)
-                Groups.append(Mesh_1.GroupOnGeom(
-                    f_grp, f_patch_name, SMESH.FACE)
-                )
-                Names.append(f_patch_name)
-
-            elif f_type == 'table':
-                NETGEN_2D_Parameters_1.SetLocalSizeOnShape(f_grp, 0.02)
-                v_layer = NETGEN_3D.ViscousLayers(
-                    0.01, 5, 1.2, f_grp, 0, smeshBuilder.SURF_OFFSET_SMOOTH
-                )
-                Viscous_Layers.append(v_layer)
-                Groups.append(Mesh_1.GroupOnGeom(
-                    f_grp, f_patch_name, SMESH.FACE)
-                )
-                Names.append(f_patch_name)
-
-            elif f_type == 'outlet':
-                NETGEN_2D_Parameters_1.SetLocalSizeOnShape(f_grp, 0.03)
-                Groups.append(Mesh_1.GroupOnGeom(
-                    f_grp, f_patch_name, SMESH.FACE)
-                )
-                Names.append(f_patch_name)
-
-            elif f_type == 'inlet':
-                NETGEN_2D_Parameters_1.SetLocalSizeOnShape(f_grp, 0.03)
-                Groups.append(Mesh_1.GroupOnGeom(
-                    f_grp, f_patch_name, SMESH.FACE)
-                )
-                Names.append(f_patch_name)
+            Groups.append(Mesh_1.GroupOnGeom(
+                f_grp, f_patch_name, SMESH.FACE)
+            )
+            Names.append(f_patch_name)
 
         isDone = Mesh_1.Compute()
         if not isDone:

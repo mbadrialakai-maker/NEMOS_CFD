@@ -54,8 +54,8 @@ wsl bash -c "source /usr/lib/openfoam/openfoam2312/etc/bashrc && which buoyantSi
 
 Three paths should print. If the `source` line fails, find the real location with
 `ls /usr/lib/openfoam/` and update it in
-[../src/Simulation.py:799](../src/Simulation.py#L799) and
-[:927](../src/Simulation.py#L927).
+[../src/Simulation.py:801](../src/Simulation.py#L801) and
+[:929](../src/Simulation.py#L929).
 
 ## 4. SALOME 9.15.0
 
@@ -71,7 +71,7 @@ NEMOS runs SALOME in batch mode (`run_salome.bat -t script.py`); you never need
 to open the GUI, though it is useful for inspecting a mesh.
 
 If you installed elsewhere, either edit `DEFAULT_SALOME_EXE` at
-[../src/Simulation.py:16](../src/Simulation.py#L16) or pass the path per run:
+[../src/Simulation.py:18](../src/Simulation.py#L18) or pass the path per run:
 
 ```python
 nemos.run(sim, salome_exe=r"D:\SALOME-9.15.0\run_salome.bat")
@@ -125,8 +125,8 @@ Expect roughly 15–40 minutes. It succeeded if `cases/01_single_run/` contains
 | Symptom | Cause | Fix |
 |---|---|---|
 | `ModuleNotFoundError: No module named 'GeoMesh'` in the SALOME output | Step 6 was skipped, or SALOME is installed somewhere else | Copy `GeoMesh.py` into SALOME's `site-packages` |
-| `ERRO: Executável do SALOME não encontrado em: ...` | Wrong `DEFAULT_SALOME_EXE` | Fix [Simulation.py:16](../src/Simulation.py#L16) or pass `salome_exe=` |
-| `ideasUnvToFoam: command not found` | The OpenFOAM `bashrc` did not source | Check the path in [Simulation.py:799](../src/Simulation.py#L799) / [:927](../src/Simulation.py#L927) against `ls /usr/lib/openfoam/` |
+| `ERRO: Executável do SALOME não encontrado em: ...` | Wrong `DEFAULT_SALOME_EXE` | Fix [Simulation.py:18](../src/Simulation.py#L18) or pass `salome_exe=` |
+| `ideasUnvToFoam: command not found` | The OpenFOAM `bashrc` did not source | Check the path in [Simulation.py:801](../src/Simulation.py#L801) / [:929](../src/Simulation.py#L929) against `ls /usr/lib/openfoam/` |
 | `wsl: command not found` / WSL errors | WSL2 not installed, or no default distro | `wsl --install -d Ubuntu-24.04`, then `wsl --set-default Ubuntu-24.04` |
 | Geometry changes have no effect | Stale `Mesh_1.unv` is being reused | Delete `Mesh_1.unv` and `.nemos_done` in the case folder |
 | SALOME finishes but no `Mesh_1.unv` appears | `create_mesh(export=True)` was omitted | `export=True` is what injects the export path |
