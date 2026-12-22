@@ -47,6 +47,10 @@ nemos.run(sim)          # SALOME -> OpenFOAM -> solver, all of it
   simulation per entry, reusing the mesh when the geometry does not change.
 - **Resumable** — every stage is gated on an artifact on disk. Re-running skips
   what is already done, and the solver continues from its last written timestep.
+- **Two turbulence models** — standard k-ε (the default) or k-ω SST with the
+  fixes from the model review, picked with `turbulenceModel="kOmegaSST"` in
+  the `Simulation(...)` call. See
+  [docs/api-reference.md](docs/api-reference.md#turbulence-models).
 - **Boundary conditions from the geometry** — set `T_Face` on a person or
   `T_Flow`/`V_Flow` on a diffuser and the matching OpenFOAM patch conditions are
   written for you across all eight fields.
@@ -122,8 +126,8 @@ against your machine:
 
 | What | Where | Default |
 |---|---|---|
-| SALOME launcher | `DEFAULT_SALOME_EXE`, [src/Simulation.py:13](src/Simulation.py#L13) | `c:\SALOME-9.15.0\run_salome.bat` |
-| OpenFOAM environment | [src/Simulation.py:1227](src/Simulation.py#L1227) and [:1298](src/Simulation.py#L1298) | `/usr/lib/openfoam/openfoam2312/etc/bashrc` |
+| SALOME launcher | `DEFAULT_SALOME_EXE`, [src/Simulation.py:16](src/Simulation.py#L16) | `c:\SALOME-9.15.0\run_salome.bat` |
+| OpenFOAM environment | [src/Simulation.py:799](src/Simulation.py#L799) and [:927](src/Simulation.py#L927) | `/usr/lib/openfoam/openfoam2312/etc/bashrc` |
 
 The SALOME path can also be overridden per call without editing anything:
 
@@ -210,6 +214,7 @@ NEMOS_CFD/
 │   ├── Simulation.py               host driver: recording, case setup, solver
 │   ├── Manager.py                  parameter sweeps
 │   ├── GeoMesh.py                  SALOME-side geometry/mesh engine
+│   ├── turbulence_models/          one module per turbulence model (k-ε, k-ω SST)
 │   ├── NEMOS_SimulationAnalysis.py post-processing (slices, probes, export)
 │   └── NEMOS_MeshAnalysis.py       mesh-focused analysis
 ├── examples/                       nine runnable scripts, numbered
@@ -224,7 +229,7 @@ NEMOS_CFD/
 
 | Path | Contents |
 |---|---|
-| `0/` | `U T p p_rgh k epsilon nut alphat` — generated initial and boundary fields |
+| `0/` | `U T p p_rgh k nut alphat`, plus `epsilon` (k-ε) or `omega` (k-ω SST) — generated initial and boundary fields |
 | `constant/` | `thermophysicalProperties`, `turbulenceProperties`, `g`, `polyMesh/` |
 | `system/` | `controlDict`, `fvSchemes`, `fvSolution`, `fvOptions`, `decomposeParDict` |
 | `Mesh_1.unv` | the SALOME mesh, before conversion |
@@ -233,6 +238,7 @@ NEMOS_CFD/
 | `machine_script.py` | the recorded SALOME script that built the geometry |
 | `comandos_1.sh`, `comandos_2.sh` | the WSL scripts for mesh prep and solving |
 | `log.simulation` | full solver stdout |
+| `postProcessing/` | monitors written by k-ω SST cases: y⁺, wall heat flux, field min/max, outlet flow, probes |
 | `residuals.png` | residual convergence plot |
 | `caso.foam` | empty marker file for ParaView / PyVista |
 | `.nemos_state.json` | saved config, so the case can be resumed by folder |

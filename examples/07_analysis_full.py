@@ -148,8 +148,9 @@ analysis.plot("T", out_dir=IMG_DIR, plane="xz",
 # Vector -> plotted as |U|
 analysis.plot("U", out_dir=IMG_DIR, plane="yz", value=center[0])
 
-# The remaining fields written by buoyantSimpleFoam
-for parameter in ["p", "p_rgh", "k", "epsilon", "nut", "alphat"]:
+# The remaining fields written by buoyantSimpleFoam (epsilon for kEpsilon
+# cases, omega for kOmegaSST cases; fields a case does not have are skipped)
+for parameter in ["p", "p_rgh", "k", "epsilon", "omega", "nut", "alphat"]:
     if parameter in sim.internal_mesh.array_names:
         analysis.plot(parameter, out_dir=IMG_DIR, plane="xy")
 
@@ -208,8 +209,10 @@ analysis.get_point_value(center, geometric_type="sphere",
 #       }
 #   }
 #
-# The NEMOS pipeline does not write this block - add it to system/controlDict
-# by hand before running the solver if you want this history.
+# Cases run with turbulenceModel="kOmegaSST" already get a `probes` block
+# (T, U, k at x = z = 1.5 m, heights 0.1 / 1.1 / 1.7 m). For kEpsilon cases
+# NEMOS does not write it - add it to system/controlDict by hand before
+# running the solver if you want this history.
 
 probe_dir = os.path.join(CASE_PATH, "postProcessing", PROBE_NAME)
 

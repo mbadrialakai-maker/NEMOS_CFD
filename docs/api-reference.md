@@ -36,15 +36,58 @@ Friendly aliases for the nested config. Anything omitted keeps its default.
 | `writeInterval` | `200` | how often a time directory is written |
 | `parallel` | `"N"` | `"Y"` runs `mpirun -np <cores>` and reconstructs the last time step when the solver finishes; `"N"` runs serially |
 | `cores` | `4` | number of subdomains/MPI ranks for parallel runs — an even integer ≥ 2 (2, 4, 6, 8, 16, …); ignored when `parallel="N"` |
+| `turbulenceModel` | `"kEpsilon"` | `"kEpsilon"` or `"kOmegaSST"`; case, `-` and `_` are ignored. Anything else raises `ValueError` before SALOME starts. See [Turbulence models](#turbulence-models) |
 | `plot_residuals` | `True` | live residual plot; **makes the solver run synchronously** |
 | `T_internalField` / `T_Field` | `"uniform 300"` | initial temperature |
 | `p_internalField` / `p_Field` | `"uniform 101325"` | initial pressure |
-| `k_internalField` / `k_Field` | `"uniform 0.001"` | initial turbulent kinetic energy |
-| `epsilon_internalField` / `epsilon_Field` | `"uniform 1e-5"` | initial dissipation |
+| `k_internalField` / `k_Field` | `"uniform 0.001"` (kEpsilon), `"uniform 3.4e-4"` (kOmegaSST) | initial turbulent kinetic energy |
+| `epsilon_internalField` / `epsilon_Field` | `"uniform 1e-5"` | initial dissipation rate — kEpsilon only; ignored with a warning under kOmegaSST |
+| `omega_internalField` / `omega_Field` | `"uniform 0.65"` | initial specific dissipation rate — kOmegaSST only; ignored with a warning under kEpsilon |
 | `U_internalField` / `U_Field` | `"uniform (0 -1 0)"` | initial velocity |
 
-The four nested sections can also be passed wholesale as dicts:
-`controlDict=`, `decomposeParDict=`, `fields=`, `monitoring=`.
+The five nested sections can also be passed wholesale as dicts:
+`controlDict=`, `decomposeParDict=`, `turbulenceProperties=` (e.g.
+`{"model": "kOmegaSST"}`), `fields=`, `monitoring=`.
+
+### Turbulence models
+
+`turbulenceModel=` selects which set of OpenFOAM files NEMOS writes. Geometry,
+meshing, the solver (`buoyantSimpleFoam`) and the inline keywords (`T_Face`,
+`T_Flow`, `V_Flow`) are the same for both.
+
+| | `"kEpsilon"` (default) | `"kOmegaSST"` |
+|---|---|---|
+| Model | standard k-ε, log-law wall functions (`nutkWallFunction`, `epsilonWallFunction`) | Menter k-ω SST; wall functions usable at y⁺ ≈ 1–5 (`omegaWallFunction`, `nutUSpaldingWallFunction`) |
+| `0/` fields | `U T p p_rgh k epsilon nut alphat` | `U T p p_rgh k omega nut alphat` |
+| Air properties | ρ₀ = 1, μ = 1e-5, cp = 1040, Pr = 0.7 | air at 300 K: ρ₀ = 1.161, μ = 1.846e-5, cp = 1007, Pr = 0.707 |
+| Convection | first-order upwind | second-order bounded schemes, non-orthogonal correction |
+| Openings | `prghPressure`; backflow T zero-gradient | uniform `p_rgh`; backflow enters at the room `T_Face` |
+| Diffuser inlets | velocity `(0 V_Flow 0)`; fixed k, ε from a 16.8 mm mixing length | `V_Flow` normal to the face; k from 5 % intensity, ω from a 5 mm mixing length |
+| Buoyancy in the turbulence | none | `buoyancyTurbSource` (adds the buoyancy term to k) |
+| Monitors | none | `yPlus`, `wallHeatFlux`, `fieldMinMax`, outlet mass flow, `probes` |
+| Temperature guard | 280–310 K | 250–350 K |
+
+**`kOmegaSST` changes more than the turbulence model.** It is the reviewed base
+case of the model review (findings F1–F11), so a kEpsilon vs kOmegaSST
+comparison also differs in air properties, numerics and the opening and inlet
+conditions. Keep that in mind before attributing a difference to the model.
+
+Notes for `kOmegaSST`:
+
+- `V_Flow` keeps its meaning — a signed speed, negative blows into the room. It
+  is applied normal to the diffuser face (`surfaceNormalFixedValue`), which for
+  the current diffusers is exactly the old `(0 V_Flow 0)`.
+- Pass `delta=1` to make `endTime` the iteration count, as the review
+  recommends for this steady solver.
+- The probes sit at x = z = 1.5 m, at heights 0.1, 1.1 and 1.7 m. Edit
+  `system/controlDict` if that point is not representative of your room.
+  Results go to `postProcessing/probes/`, which
+  [`07_analysis_full.py`](../examples/07_analysis_full.py) reads.
+- The mesh is unchanged. Check y⁺ with the `yPlus` monitor before trusting
+  wall heat fluxes.
+- A case folder belongs to the model its `0/` was written for. Re-running it
+  with the other model stops with an error before anything is touched — see
+  [workflow.md](workflow.md#switching-the-turbulence-model).
 
 ### `Simulation.Import_mesh(mesh_path)`
 
@@ -242,6 +285,9 @@ above.
 
 **Every top-level list in the script is a sweep parameter.** They must all have
 the same, non-zero length; that length is the number of simulations.
+
+The configuration keywords given to Manager's `Simulation` (including
+`turbulenceModel`) are copied unchanged into every SIM; they cannot be swept.
 
 | Call | Does |
 |---|---|

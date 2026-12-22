@@ -29,10 +29,10 @@ is already there. That is the entire resume mechanism.
 
 | # | Stage | Skipped when | Produces |
 |---|---|---|---|
-| 1 | **Setup** — build the case directory, write `machine_script.py` and every base dictionary | never (cheap, idempotent) | `constant/`, `system/`, `machine_script.py`, `caso.foam`, `.nemos_state.json` |
+| 1 | **Setup** — build the case directory, write `machine_script.py` and every base dictionary for the chosen turbulence model | never (cheap, idempotent); stops with an error if `0/` was written for the other turbulence model | `constant/`, `system/`, `machine_script.py`, `caso.foam`, `.nemos_state.json` |
 | 2 | **Geometry + mesh** — run SALOME in batch on the machine script | `Mesh_1.unv` exists | `Mesh_1.unv` |
 | 3 | **Mesh conversion** — `ideasUnvToFoam` + `checkMesh` under WSL | `constant/polyMesh/boundary` exists | `constant/polyMesh/` |
-| 4 | **Boundaries + fields** — rewrite patch types, then write all eight `0/` fields | `0/T` and `0/U` exist | `0/U T p p_rgh k epsilon nut alphat` |
+| 4 | **Boundaries + fields** — rewrite patch types, then write all eight `0/` fields | `0/T` and `0/U` exist | `0/U T p p_rgh k nut alphat`, plus `epsilon` (kEpsilon) or `omega` (kOmegaSST) |
 | 5 | **Solve** — `decomposePar` (guarded), then `buoyantSimpleFoam`, then `reconstructPar -latestTime` (parallel only) | `processor*/` already holds `cores` subdomains (decomposition only; a different count is re-decomposed from the latest time) | `processor*/`, time directories, last time reconstructed at the root, `log.simulation`, `log.reconstructPar`, `residuals.png` |
 | 6 | **Mark done** | — | `.nemos_done` |
 
@@ -114,10 +114,24 @@ Two convenience entry points exist for when you do not want to re-run the script
 | `.nemos_done` + `processor*/` + every time directory except `0/` (parallel runs reconstruct the last one at the root) | the solver from scratch |
 | `.nemos_done` + `0/` | boundaries and fields |
 | `.nemos_done` + `Mesh_1.unv` + `constant/polyMesh/` + `0/` | everything, including SALOME |
+| `.nemos_done` + `0/` + `processor*/` + every time directory except `0/` + `postProcessing/` | the case with the other turbulence model (see below) |
 
 > **Editing a script does not invalidate anything.** The gates ask only whether
 > an artifact exists, never whether it still matches your script. After changing
 > geometry, delete `Mesh_1.unv` — otherwise you will solve the old room.
+
+### Switching the turbulence model
+
+The one script edit the pipeline does notice is `turbulenceModel=`. A case
+folder belongs to the model its `0/` was written for: `0/epsilon` means
+kEpsilon, `0/omega` means kOmegaSST. Re-running with the other model would keep
+the old `0/`, time directories and `processor*/` while `system/` and
+`constant/` switch models, and the solver would fail. So setup stops first with
+a `RuntimeError`, before any file is rewritten.
+
+Either point `case_path` at a new folder, or delete the files in the last row of
+the table above. `Mesh_1.unv` and `constant/polyMesh/` can stay, so SALOME does
+not run again. NEMOS never deletes anything for you.
 
 ## What "finished" means
 

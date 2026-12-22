@@ -9,6 +9,9 @@ from collections import defaultdict
 import subprocess
 from pathlib import Path
 
+# Model-dependent OpenFOAM files (one module per turbulence model): src/turbulence_models/
+import turbulence_models
+
 _ACTIVE_SIMULATION = None
 DEFAULT_SALOME_EXE = r"c:\SALOME-9.15.0\run_salome.bat"
 STATE_FILE = ".nemos_state.json"
@@ -91,6 +94,33 @@ def _get_active_simulation():
         raise RuntimeError("Simulation nao foi inicializada.")
     return _ACTIVE_SIMULATION
 
+# decomposeParDict does not depend on the turbulence model; the profiles in
+# src/turbulence_models/ write every other dictionary.
+_DECOMPOSE_PAR_DICT = """/*--------------------------------*- C++ -*----------------------------------*\\
+    | =========                 |                                                 |
+    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+    |  \\\\    /   O peration     | Version:  v2312                                 |
+    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
+    |    \\\\/     M anipulation  |                                                 |
+    \\*---------------------------------------------------------------------------*/
+    FoamFile
+    {
+        version     2.0;
+        format      ascii;
+        class       dictionary;
+        object      decomposeParDict;
+    }
+    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+    numberOfSubdomains 4;
+
+    method          scotch;
+
+
+    // ************************************************************************* //
+    """
+
+
 class OpenFOAMCase:
     """Gerencia a estrutura de diretórios do caso."""
     def __init__(self, case_path: str):
@@ -126,16 +156,47 @@ class OpenFOAMCase:
     def is_complete(self) -> bool:
         return self.done_marker().exists()
 
+    def check_turbulence_model(self, model):
+        """Raise if 0/ was already generated for a different turbulence model.
+
+        Stages are skipped when their files exist, so re-running a case with
+        another model would keep the old 0/, time directories and processor*/
+        while system/ and constant/ switch models, and the solver would fail.
+        Call this before rewriting any case file. Nothing is deleted here.
+        """
+        if not self.fields_ready():
+            return
+        if (self.zero_dir / model.dissipation_field).exists():
+            return
+        found = sorted(
+            name for name in turbulence_models.dissipation_fields()
+            if (self.zero_dir / name).exists()
+        )
+        found_text = ", ".join(f"0/{name}" for name in found) or "no turbulence dissipation field"
+        raise RuntimeError(
+            f"The case in '{self.case_path}' was set up for a different turbulence model: "
+            f"found {found_text}, but turbulenceModel='{model.name}' needs "
+            f"0/{model.dissipation_field}.\n"
+            "To switch models, use a new case_path, or first delete these from the case "
+            "folder: 0/, processor*/, every time directory other than 0/, postProcessing/ "
+            "and .nemos_done. Mesh_1.unv and constant/polyMesh/ can stay, so the mesh is "
+            "not rebuilt."
+        )
+
     def gerar_arquivos_base(self, simulation_config=None):
         """
         Gera arquivos do OpenFOAM:
         - constant/: g, thermophysicalProperties, turbulenceProperties
         - system/: controlDict, decomposeParDict, fvOptions, fvSchemes, fvSolution
+
+        Every file except decomposeParDict comes from the selected turbulence
+        model profile (src/turbulence_models/).
         """
 
         simulation_config = simulation_config or {}
         control_cfg = simulation_config.get("controlDict", {}) or {}
         decompose_cfg = simulation_config.get("decomposeParDict", {}) or {}
+        model = turbulence_models.get_model(simulation_config)
 
         start_time = control_cfg.get("startTime", 0)
         end_time = control_cfg.get("endTime", 3500)
@@ -151,400 +212,20 @@ class OpenFOAMCase:
         os.makedirs(pasta_constant, exist_ok=True)
         os.makedirs(pasta_system, exist_ok=True)
 
-        # ---------------- Arquivos constant ----------------
-        arquivos_constant = {
-            "g": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;\
-        format      ascii;
-        class       uniformDimensionedVectorField;
-        object      g;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    dimensions      [0 1 -2 0 0 0 0];
-    value           (0 -9.81 0);
-
-
-    // ************************************************************************* //
-    """,
-            "thermophysicalProperties": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;
-        format      ascii;
-        class       dictionary;
-        object      thermophysicalProperties;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    thermoType
-    {
-        type            heRhoThermo;
-        mixture         pureMixture;
-        transport       const;
-        thermo          hConst;
-        equationOfState Boussinesq;
-        specie          specie;
-        energy          sensibleEnthalpy;
-    }
-
-    mixture
-    {
-        specie
-        {
-            molWeight       28.9;
-        }
-        equationOfState
-        {
-            rho0            1;
-            T0              300;
-            beta            3e-03;
-        }
-        thermodynamics
-        {
-            Cp              1040;
-            Hf              0;
-        }
-        transport
-        {
-            mu              1e-05;
-            Pr              0.7;
-        }
-    }
-
-
-    // ************************************************************************* //
-    """,
-            "turbulenceProperties": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;
-        format      ascii;
-        class       dictionary;
-        object      turbulenceProperties;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    simulationType RAS;
-
-    RAS
-    {
-        model      kEpsilon;
-    }
-
-
-    // ************************************************************************* //
-    """
-        }
-
-        for nome, conteudo in arquivos_constant.items():
+        # ---------------- Arquivos constant (perfil do modelo) ----------------
+        for nome, conteudo in model.constant_files().items():
             with open(os.path.join(pasta_constant, nome), "w") as f:
                 f.write(conteudo)
 
         # ---------------- Arquivos system ----------------
-        arquivos_system = {
-            "controlDict": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;
-        format      ascii;
-        class       dictionary;
-        object      controlDict;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    application     buoyantSimpleFoam;
-
-    startFrom       latestTime;
-
-    startTime       0;
-
-    stopAt          endTime;
-
-    endTime         3500;
-
-    deltaT          0.1;
-
-    writeControl    timeStep;
-
-    writeInterval   200;
-
-    purgeWrite      0;
-
-    writeFormat     ascii;
-
-    writePrecision  8;
-
-    writeCompression off;
-
-    timeFormat      general;
-
-    timePrecision   6;
-
-    runTimeModifiable false;
-
-
-    // ************************************************************************* //
-    """,
-            "decomposeParDict": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;
-        format      ascii;
-        class       dictionary;
-        object      decomposeParDict;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    numberOfSubdomains 4;
-
-    method          scotch;
-
-
-    // ************************************************************************* //
-    """,
-            "fvOptions": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;
-        format      ascii;
-        class       dictionary;
-        object      fvOptions;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    limitTAir
-    {
-        type       limitTemperature;
-        min        280;
-        max        310;
-        selectionMode all;
-        active      yes;
-    }
-
-    dampVelocity
-    {
-        type        velocityDampingConstraint;
-        active      yes;
-
-        velocityDampingConstraintCoeffs
-        {
-            selectionMode all;
-            UMax 10;
-        }
-    }
-
-
-    // ************************************************************************* //
-    """,
-            "fvSchemes": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;
-        format      ascii;
-        class       dictionary;
-        object      fvSchemes;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    ddtSchemes
-    {
-        default         steadyState;
-    }
-
-    gradSchemes
-    {
-        default         Gauss linear;
-    }
-
-    divSchemes
-    {
-        default         none;
-
-        div(phi,U)      bounded Gauss upwind;
-        div(phi,h)      bounded Gauss upwind;
-
-        div(phi,k)      bounded Gauss upwind;
-        div(phi,epsilon) bounded Gauss upwind;
-        div(phi,K)      bounded Gauss upwind;
-
-        div(phi,Ekp)    bounded Gauss linear;
-
-        div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
-
-        div(phi,age)    bounded Gauss upwind;
-    }
-
-    laplacianSchemes
-    {
-        default         Gauss linear orthogonal;
-    }
-
-    interpolationSchemes
-    {
-        default         linear;
-    }
-
-    snGradSchemes
-    {
-        default         orthogonal;
-    }
-
-
-    // ************************************************************************* //
-    """,
-            "fvSolution": """/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {
-        version     2.0;
-        format      ascii;
-        class       dictionary;
-        object      fvSolution;
-    }
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    solvers
-    {
-        p_rgh
-        {
-            solver          GAMG;
-            smoother        GaussSeidel;
-            tolerance       1e-8;
-            relTol          0.01;
-        }
-
-        "(U|h|k|epsilon)"
-        {
-            solver          PBiCGStab;
-            preconditioner  DILU;
-            tolerance       1e-7;
-            relTol          0.1;
-        }
-
-        age
-        {
-            $U;
-            relTol          0.001;
-        }
-    }
-
-    SIMPLE
-    {
-        momentumPredictor false;
-        nNonOrthogonalCorrectors 0;
-
-        residualControl
-        {
-            p_rgh           1e-6;
-            U               1e-6;
-            h               1e-6;
-            "(k|epsilon)"   1e-6;
-        }
-    }
-
-    relaxationFactors
-    {
-        fields
-        {
-            p_rgh           0.7;
-        }
-
-        equations
-        {
-            U               0.3;
-            h               0.3;
-            "(k|epsilon|R)" 0.7;
-            age             1;
-        }
-    }
-
-
-    // ************************************************************************* //
-    """
-        }
-
-        # Parametriza apenas os comandos solicitados, mantendo o restante intacto.
-        control_text = arquivos_system.get("controlDict", "")
-        control_text = re.sub(
-            r"(?m)^(\s*startTime\s+).*(;\s*)$",
-            r"\g<1>" + str(start_time) + r"\g<2>",
-            control_text,
-        )
-        control_text = re.sub(
-            r"(?m)^(\s*endTime\s+).*(;\s*)$",
-            r"\g<1>" + str(end_time) + r"\g<2>",
-            control_text,
-        )
-        control_text = re.sub(
-            r"(?m)^(\s*deltaT\s+).*(;\s*)$",
-            r"\g<1>" + str(delta_t) + r"\g<2>",
-            control_text,
-        )
-        control_text = re.sub(
-            r"(?m)^(\s*writeInterval\s+).*(;\s*)$",
-            r"\g<1>" + str(write_interval) + r"\g<2>",
-            control_text,
-        )
-        arquivos_system["controlDict"] = control_text
+        arquivos_system = model.system_files(start_time, end_time, delta_t, write_interval)
 
         # Se o usuário escolher serial, não gera decomposeParDict.
-        if not parallel_flag:
-            arquivos_system.pop("decomposeParDict", None)
-        else:
+        if parallel_flag:
             arquivos_system["decomposeParDict"] = re.sub(
                 r"(?m)^(\s*numberOfSubdomains\s+).*(;\s*)$",
                 r"\g<1>" + str(n_cores) + r"\g<2>",
-                arquivos_system["decomposeParDict"],
+                _DECOMPOSE_PAR_DICT,
             )
 
         for nome, conteudo in arquivos_system.items():
@@ -558,6 +239,7 @@ class OpenFOAMCase:
         open(caminho_foam, "w").close()
 
         print(f"Arquivos gerados com sucesso em:\n  {pasta_constant}\n  {pasta_system}")
+        print(f"Turbulence model: {model.name}")
 
 
 class SalomeMesher:
@@ -655,6 +337,8 @@ class BoundaryManager:
     def __init__(self, case: OpenFOAMCase, simulation=None):
         self.case = case
         self.simulation = simulation
+        # Set by editar_boundary(), together with fields_config.
+        self.turbulence_model = None
 
         if self.simulation is not None:
             # Make sure we have configs/types available.
@@ -709,14 +393,7 @@ class BoundaryManager:
         return None
 
     def _as_uniform_scalar(self, value, fallback: float):
-        if value is None:
-            return f"uniform {fallback}"
-        if isinstance(value, (int, float)):
-            return f"uniform {value}"
-        s = str(value).strip()
-        if not s:
-            return f"uniform {fallback}"
-        return s
+        return turbulence_models.uniform_scalar(value, fallback)
 
     def _extract_uniform_scalar_value(self, uniform_str: str, fallback: float):
         if uniform_str is None:
@@ -848,125 +525,12 @@ class BoundaryManager:
 
         print(f"Arquivo '{self.case.boundary_file}' foi atualizado com sucesso!")
 
-        # Configurações dos campos (class, dimensions, internalField)
+        # Campos da pasta 0/ (class, dimensions, internalField) do modelo de
+        # turbulencia escolhido; generate_all_fields() os escreve.
         cfg = self._get_simulation_config()
         fields_cfg = (cfg.get("fields", {}) or {})
-
-        t_internal = self._as_uniform_scalar(fields_cfg.get("T", {}).get("internalField", None), 300)
-        p_internal = self._as_uniform_scalar(fields_cfg.get("p", {}).get("internalField", None), 101325)
-        k_internal = self._as_uniform_scalar(fields_cfg.get("k", {}).get("internalField", None), 0.001)
-        eps_internal = self._as_uniform_scalar(fields_cfg.get("epsilon", {}).get("internalField", None), 1e-5)
-
-        self.fields_config = {
-            'U': {
-                'class': 'volVectorField',
-                'dimensions': '[0 1 -1 0 0 0 0]',
-                'internalField': 'uniform (0 0 0)',
-            },
-            'alphat': {
-                'class': 'volScalarField',
-                'dimensions': '[1 -1 -1 0 0 0 0]',
-                'internalField': 'uniform 0',
-            },
-            'epsilon': {
-                'class': 'volScalarField',
-                'dimensions': '[0 2 -3 0 0 0 0]',
-                'internalField': eps_internal,
-            },
-            'k': {
-                'class': 'volScalarField',
-                'dimensions': '[0 2 -2 0 0 0 0]',
-                'internalField': k_internal,
-            },
-            'nut': {
-                'class': 'volScalarField',
-                'dimensions': '[0 2 -1 0 0 0 0]',
-                'internalField': 'uniform 0',
-            },
-            'p': {
-                'class': 'volScalarField',
-                'dimensions': '[1 -1 -2 0 0 0 0]',
-                'internalField': p_internal,
-            },
-            'p_rgh': {
-                'class': 'volScalarField',
-                'dimensions': '[1 -1 -2 0 0 0 0]',
-                'internalField': 'uniform 101325',
-            },
-            'T': {
-                'class': 'volScalarField',
-                'dimensions': '[0 0 0 1 0 0 0]',
-                'internalField': t_internal,
-            },
-        }
-
-        # Condições específicas por variável e tipo de patch
-        self.field_conditions = {
-            'U': {
-                'wall': """        type            noSlip;""",
-                'inlet': """        type            fixedValue;
-                value           uniform (0 -1 0);""",
-                'outlet': """        type            pressureInletOutletVelocity;
-                value           $internalField;""",
-            },
-            'alphat': {
-                'wall': """        type            compressible::alphatJayatillekeWallFunction;
-                Prt             0.85;
-                value           $internalField;""",
-                'inlet': """        type            calculated;
-                value           $internalField;""",
-                'outlet': """        type            calculated;
-                value           $internalField;""",
-            },
-            'epsilon': {
-                'wall': """        type            epsilonWallFunction;
-                value           $internalField;""",
-                'inlet': """        type            turbulentMixingLengthDissipationRateInlet;
-                mixingLength    0.0168;
-                value           $internalField;""",
-                'outlet': """        type            inletOutlet;
-                inletValue      $internalField;""",
-            },
-            'k': {
-                'wall': """        type            kqRWallFunction;
-                value           $internalField;""",
-                'inlet': """        type            fixedValue;
-                value           uniform 0.00375;""",
-                'outlet': """        type            inletOutlet;
-                inletValue      $internalField;""",
-            },
-            'nut': {
-                'wall': """        type            nutkWallFunction;
-                value           $internalField;""",
-                'inlet': """        type            calculated;
-                value           $internalField;""",
-                'outlet': """        type            calculated;
-                value           $internalField;""",
-            },
-            'p': {
-                'wall': """        type            calculated;
-                value           $internalField;""",
-                'inlet': """        type            calculated;
-                value           $internalField;""",
-                'outlet': """        type            fixedValue;
-                value           $internalField;""",
-            },
-            'p_rgh': {
-                'wall': """        type            fixedFluxPressure;
-                value           $internalField;""",
-                'inlet': """        type            fixedFluxPressure;
-                value           $internalField;""",
-                'outlet': """        type            prghPressure;
-                p               $internalField;
-                value           $internalField;""",
-            },
-            'T': {
-                # Condições padrão para T, a lógica para walls será tratada separadamente
-                'inlet': """        type            fixedValue;
-                value           uniform 293;""",
-                'outlet': """        type            zeroGradient;""",
-            }
-        }
+        self.turbulence_model = turbulence_models.get_model(cfg)
+        self.fields_config = self.turbulence_model.fields_config(fields_cfg)
 
     def _parse_boundary_file(self, boundary_file):
         with open(boundary_file, 'r') as f:
@@ -977,105 +541,75 @@ class BoundaryManager:
             patch_dict[patch_type].append(name)
         return patch_dict
 
+    def _wall_temperature(self, patch_name: str, semantic):
+        """Fixed temperature of a wall patch, or None for an adiabatic one.
+
+        Room envelope: the default face temperature (room T_Face). People and
+        tables: their T_Face, else that default. Dip bodies: their T_Face, else
+        adiabatic.
+        """
+        default_face = self._default_t_face()
+        if semantic in ('person', 'table', 'dip'):
+            v = self._object_sim_value(patch_name, 'T_Face')
+            if v is not None:
+                try:
+                    return float(v)
+                except Exception:
+                    pass
+            if semantic == 'dip':
+                return None
+        return default_face
+
+    def _inlet_temperature(self, patch_name: str) -> float:
+        """Supply temperature of inlet_<dip>: the dip's T_Flow, else the default."""
+        valor = self._default_t_flow()
+        if patch_name.startswith('inlet_'):
+            v = self._object_sim_value(patch_name[len('inlet_'):], 'T_Flow')
+            if v is not None:
+                try:
+                    valor = float(v)
+                except Exception:
+                    pass
+        return valor
+
+    def _inlet_v_flow(self, patch_name: str):
+        """V_Flow of inlet_<dip> in m/s, or None when the dip gives none."""
+        if not patch_name.startswith('inlet_'):
+            return None
+        v = self._object_sim_value(patch_name[len('inlet_'):], 'V_Flow')
+        if v is None:
+            return None
+        try:
+            return float(v)
+        except Exception:
+            return None
+
+    def _patch_context(self, patch_name: str, patch_type: str):
+        """Values the turbulence model profile needs to write one patch entry."""
+        ctx = turbulence_models.PatchContext(
+            name=patch_name,
+            patch_type=patch_type,
+            semantic=self._infer_semantic_type(patch_name),
+        )
+        if patch_type == 'wall':
+            ctx.wall_temperature = self._wall_temperature(patch_name, ctx.semantic)
+        elif patch_type == 'inlet':
+            ctx.inlet_temperature = self._inlet_temperature(patch_name)
+            ctx.inlet_v_flow = self._inlet_v_flow(patch_name)
+            ctx.inlet_u_fallback = self._inlet_velocity_value()
+        elif patch_type == 'outlet':
+            # Air flowing back in through an opening: room envelope temperature.
+            ctx.backflow_temperature = self._default_t_face()
+        return ctx
+
     def _generate_field_file(self, field_name: str, config: dict, patch_dict: dict):
-        header = f"""/*--------------------------------*- C++ -*----------------------------------*\\
-    | =========                 |                                                 |
-    | \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
-    |  \\\\    /   O peration     | Version:  v2312                                 |
-    |   \\\\  /    A nd           | Website:  www.openfoam.com                      |
-    |    \\\\/     M anipulation  |                                                 |
-    \\*---------------------------------------------------------------------------*/
-    FoamFile
-    {{
-        version     2.0;
-        format      ascii;
-        class       {config['class']};
-        object      {field_name};
-    }}
-    // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
-
-    dimensions      {config['dimensions']};
-
-    internalField   {config['internalField']};
-
-    boundaryField
-    {{\n"""
-
-        body = ""
+        entries = []
         for patch_type, patch_names in patch_dict.items():
             for patch_name in patch_names:
-                cond = ""
-                if field_name == 'T':
-                    if patch_type == 'inlet':
-                        # Per-inlet temperature: inlet_<dipVar> -> uses dip's T_Flow.
-                        valor = self._default_t_flow()
-                        if patch_name.startswith('inlet_'):
-                            var = patch_name[len('inlet_'):]
-                            v = self._object_sim_value(var, 'T_Flow')
-                            if v is not None:
-                                try:
-                                    valor = float(v)
-                                except Exception:
-                                    pass
-
-                        cond = f"""        type            fixedValue;
-            value           uniform {valor};"""
-                    elif patch_type == 'wall':
-                        semantic = self._infer_semantic_type(patch_name)
-                        default_face = self._default_t_face()
-
-                        valor = default_face
-                        if semantic in ('person', 'table'):
-                            v = self._object_sim_value(patch_name, 'T_Face')
-                            if v is not None:
-                                try:
-                                    valor = float(v)
-                                except Exception:
-                                    pass
-                        elif semantic == 'dip':
-                            # Dip body wall: fixed T_Face if given, otherwise adiabatic.
-                            v = self._object_sim_value(patch_name, 'T_Face')
-                            valor = None
-                            if v is not None:
-                                try:
-                                    valor = float(v)
-                                except Exception:
-                                    pass
-                            if valor is None:
-                                cond = """        type            zeroGradient;"""
-                        elif semantic == 'wall':
-                            valor = default_face
-
-                        if not cond:
-                            cond = f"""        type            fixedValue;
-            value           uniform {valor};"""
-                    else:
-                        cond = self.field_conditions.get(field_name, {}).get(patch_type, "        type            zeroGradient;")
-
-                elif field_name == 'U' and patch_type == 'inlet':
-                    value_str = self._inlet_velocity_value()
-                    if patch_name.startswith('inlet_'):
-                        var = patch_name[len('inlet_'):]
-                        v = self._object_sim_value(var, 'V_Flow')
-                        if v is not None:
-                            try:
-                                value_str = f"uniform (0 {float(v)} 0)"
-                            except Exception:
-                                pass
-
-                    cond = f"""        type            fixedValue;
-                value           {value_str};"""
-                else:
-                    cond = self.field_conditions.get(field_name, {}).get(patch_type, "        type            zeroGradient;")
-                
-                body += f"    {patch_name}\n    {{\n{cond}\n    }}\n"
-
-        footer = """}
-
-
-    // ************************************************************************* //
-    """
-        return header + body + footer
+                ctx = self._patch_context(patch_name, patch_type)
+                cond = self.turbulence_model.boundary_condition(field_name, ctx)
+                entries.append((patch_name, cond))
+        return self.turbulence_model.render_field_file(field_name, config, entries)
 
     def generate_all_fields(self):
         # Verifica se o arquivo boundary existe antes de prosseguir
@@ -1604,7 +1138,12 @@ class Simulation:
             "parallel": "N",
             "cores": DEFAULT_CORES,
         },
-        # Minimal field defaults.
+        # Turbulence model profile (src/turbulence_models/): "kEpsilon" or "kOmegaSST".
+        "turbulenceProperties": {
+            "model": turbulence_models.DEFAULT_MODEL,
+        },
+        # Minimal field defaults. The turbulence fields (k, epsilon, omega) get
+        # their defaults from the selected model in _normalize_simulation_config.
         "fields": {
             "U": {
                 "value": "uniform (0 -1 0)",
@@ -1614,12 +1153,6 @@ class Simulation:
             },
             "p": {
                 "internalField": "uniform 101325",
-            },
-            "k": {
-                "internalField": "uniform 0.001",
-            },
-            "epsilon": {
-                "internalField": "uniform 1e-5",
             },
         },
         # Real-time convergence monitoring.
@@ -1664,6 +1197,8 @@ class Simulation:
         self._var_counter = 0
         self._salome_env_recorded = False
         self._quality_helper_recorded = False
+        # Config warnings already printed (legacy mode normalizes more than once).
+        self._config_warnings = set()
 
         if kwargs:
             self.simulation_config = self._apply_simulation_kwargs(kwargs)
@@ -1733,6 +1268,7 @@ class Simulation:
 
         control = cfg.setdefault("controlDict", {})
         decompose = cfg.setdefault("decomposeParDict", {})
+        turbulence = cfg.setdefault("turbulenceProperties", {})
         fields = cfg.setdefault("fields", {})
         monitoring = cfg.setdefault("monitoring", {})
 
@@ -1744,6 +1280,7 @@ class Simulation:
             "writeInterval": (control, "writeInterval"),
             "parallel": (decompose, "parallel"),
             "cores": (decompose, "cores"),
+            "turbulenceModel": (turbulence, "model"),
             "plot_residuals": (monitoring, "plot_residuals"),
         }
 
@@ -1758,7 +1295,11 @@ class Simulation:
             "k_Field": ("k", "internalField"),
             "epsilon_internalField": ("epsilon", "internalField"),
             "epsilon_Field": ("epsilon", "internalField"),
+            "omega_internalField": ("omega", "internalField"),
+            "omega_Field": ("omega", "internalField"),
         }
+
+        sections = ("controlDict", "decomposeParDict", "turbulenceProperties", "fields", "monitoring")
 
         for key, value in kwargs.items():
             if key in direct_maps:
@@ -1771,7 +1312,7 @@ class Simulation:
                 fields.setdefault(field_name, {})[field_key] = value
                 continue
 
-            if key in ("controlDict", "decomposeParDict", "fields", "monitoring") and isinstance(value, dict):
+            if key in sections and isinstance(value, dict):
                 cfg[key] = self._merge_dicts(cfg.get(key, {}), value)
 
         return self._normalize_simulation_config(cfg)
@@ -1820,6 +1361,14 @@ class Simulation:
         # Falha cedo (antes do SALOME) se cores nao for um inteiro par >= 2.
         if _is_parallel(decompose):
             decompose["cores"] = _resolve_cores(decompose)
+
+        # Fails early (before SALOME) on an unknown turbulence model name.
+        turbulence = cfg.get("turbulenceProperties")
+        if not isinstance(turbulence, dict):
+            turbulence = cfg["turbulenceProperties"] = {}
+        turbulence["model"] = turbulence_models.resolve_model_name(turbulence.get("model"))
+        model = turbulence_models.get_model(turbulence["model"])
+
         cfg.setdefault("fields", {})
 
         # Ensure expected field dicts exist (so downstream code can assume keys).
@@ -1829,10 +1378,33 @@ class Simulation:
         fields.setdefault("p", {})
         fields.setdefault("k", {})
         fields.setdefault("epsilon", {})
+        fields.setdefault("omega", {})
+
+        # Initial values of the turbulence fields this model solves (k and
+        # epsilon, or k and omega), unless the user gave them.
+        for field_name, default in model.default_fields.items():
+            fields[field_name].setdefault("internalField", default)
+        self._warn_unused_turbulence_fields(model, fields)
 
         cfg.setdefault("monitoring", {}).setdefault("plot_residuals", True)
 
         return cfg
+
+    def _warn_unused_turbulence_fields(self, model, fields: dict):
+        """Warn (once) about initial values for a field the model does not solve,
+        e.g. epsilon_internalField with turbulenceModel="kOmegaSST"."""
+        for field_name in sorted(turbulence_models.dissipation_fields()):
+            if field_name in model.default_fields:
+                continue
+            if (fields.get(field_name) or {}).get("internalField") is None:
+                continue
+            if field_name in self._config_warnings:
+                continue
+            self._config_warnings.add(field_name)
+            print(
+                f"Warning: the initial value given for '{field_name}' is ignored: "
+                f"turbulenceModel '{model.name}' does not use a 0/{field_name} field."
+            )
 
     def _find_matching_brace(self, text: str, open_idx: int):
         depth = 0
@@ -2460,6 +2032,9 @@ def setup_workflow(simulation, salome_exe: str = DEFAULT_SALOME_EXE, script_path
 
     case = OpenFOAMCase(str(simulation.case_path))
     simulation.read_user_script()
+    # Refuse to switch turbulence models on top of a 0/ written for another
+    # one, before any file of the case (or .nemos_state.json) is rewritten.
+    case.check_turbulence_model(turbulence_models.get_model(simulation.simulation_config))
     simulation.write_machine_script(str(case.case_path / "machine_script.py"))
     case.gerar_arquivos_base(simulation.simulation_config)
 

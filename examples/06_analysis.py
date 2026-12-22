@@ -135,8 +135,9 @@ analysis.plot("T", out_dir=IMG_DIR, plane="xz",
 # Vector -> plotted as |U|
 analysis.plot("U", out_dir=IMG_DIR, plane="yz", value=center[0])
 
-# The remaining fields written by buoyantSimpleFoam
-for parameter in ["p", "p_rgh", "k", "epsilon", "nut", "alphat"]:
+# The remaining fields written by buoyantSimpleFoam (epsilon for kEpsilon
+# cases, omega for kOmegaSST cases; fields a case does not have are skipped)
+for parameter in ["p", "p_rgh", "k", "epsilon", "omega", "nut", "alphat"]:
     if parameter in sim.internal_mesh.array_names:
         analysis.plot(parameter, out_dir=IMG_DIR, plane="xy")
 

@@ -32,7 +32,7 @@ silently — you get the old geometry with no warning at all.
 
 | Path | Contains |
 |---|---|
-| `src/` | the library — five modules, nothing else |
+| `src/` | the library — five modules plus the `turbulence_models/` package, nothing else |
 | `examples/` | every runnable script |
 | `docs/` | user documentation |
 | `docs/roadmap/` | designs not implemented |
@@ -53,6 +53,7 @@ outcome was.
 | If you changed | Run at least |
 |---|---|
 | `Simulation.py` | `examples/01_single_run.py` end to end |
+| `src/turbulence_models/` | `examples/01_single_run.py` once per model (`turbulenceModel="kEpsilon"` and `"kOmegaSST"`), each in a fresh `case_path`. A kEpsilon case must come out byte-identical to one generated before your change |
 | `GeoMesh.py` | `examples/01_single_run.py` **and** `examples/02_classroom.py` (different object mix) |
 | `Manager.py` | `examples/03_sweep_conditions.py` — check that SIM_1+ import SIM_0's mesh |
 | `NEMOS_*Analysis.py` | `examples/07_analysis_full.py` against a finished case |

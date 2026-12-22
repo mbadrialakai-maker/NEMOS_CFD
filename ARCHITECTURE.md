@@ -2,8 +2,8 @@
 
 > **Internal design reference for contributors.** Describes how the `Simulation`
 > and `Manager` modules automate real-scale OpenFOAM CFD simulations. Reflects the
-> code as of the resume/idempotency update (July 2026); paths and class names are
-> current.
+> code as of the turbulence-model update (December 2026); paths and class names
+> are current.
 >
 > If you only want to *use* NEMOS, start with the [README](README.md) and
 > [docs/workflow.md](docs/workflow.md) instead — this document assumes you are
@@ -20,7 +20,7 @@ There are **two layers**, and this is the single most important thing to underst
 
 | Layer | Files | Runs where | Job |
 |---|---|---|---|
-| **Host / driver** | `src/Simulation.py`, `src/Manager.py` | normal CPython (Windows) | *Records* the user's geometry calls into a text "machine script", generates the OpenFOAM case files, and orchestrates SALOME + WSL subprocesses. |
+| **Host / driver** | `src/Simulation.py`, `src/Manager.py`, `src/turbulence_models/` | normal CPython (Windows) | *Records* the user's geometry calls into a text "machine script", generates the OpenFOAM case files (model-dependent ones from a turbulence model profile), and orchestrates SALOME + WSL subprocesses. |
 | **SALOME engine** | `src/GeoMesh.py` (installed into SALOME's `site-packages`) | SALOME's embedded Python | *Actually builds* the geometry and mesh using SALOME's `GEOM`/`SMESH` APIs. |
 
 The host-side classes `Room`, `Person_seated`, `Dip_type_01`, `Mesh`, etc. in
@@ -43,9 +43,11 @@ The pipeline is now **idempotent/resumable**: re-running skips already-completed
 `run(simulation)` in `Simulation.py` executes these stages in order. Each stage is
 **gated on an artifact** so a re-run resumes instead of overwriting:
 
-1. **`setup_workflow`** — builds an `OpenFOAMCase`, reads config, writes `machine_script.py`
-   into the case folder, generates the OpenFOAM base dictionaries (`constant/`, `system/`),
-   and saves `.nemos_state.json` (for resume-by-folder).
+1. **`setup_workflow`** — builds an `OpenFOAMCase`, reads config, refuses to continue if `0/`
+   was written for another turbulence model (`check_turbulence_model`, before anything is
+   rewritten), writes `machine_script.py` into the case folder, generates the OpenFOAM base
+   dictionaries (`constant/`, `system/`) from the selected turbulence model profile (§3.7);
+   `run` then saves `.nemos_state.json` (for resume-by-folder).
 2. **Mesh geometry** — skip if `Mesh_1.unv` exists; else run SALOME in batch
    (`SalomeMesher.executar_batch`) on the machine script, **or** copy an imported mesh
    (`_ensure_imported_mesh`) if `Import_mesh` was used.
@@ -54,7 +56,7 @@ The pipeline is now **idempotent/resumable**: re-running skips already-completed
 4. **Boundary + fields** — skip if `0/T` and `0/U` exist; else `BoundaryManager.editar_boundary`
    (rewrites patch `type`s in the `boundary` file) then `generate_all_fields` (writes all
    `0/` field files with per-patch BCs). These two must stay paired — `editar_boundary` sets
-   `fields_config`/`field_conditions` that `generate_all_fields` consumes.
+   `turbulence_model`/`fields_config` that `generate_all_fields` consumes.
 5. **Solver** — `OpenFOAMRunner.rodar_simulacao` runs WSL: `decomposePar` (guarded — skipped
    if `processor*/` already holds `cores` subdomains; if it holds a different count, the latest
    time is reconstructed and re-decomposed with `-latestTime`) then
@@ -78,18 +80,24 @@ The pipeline is now **idempotent/resumable**: re-running skips already-completed
   `x = nemos.Class(...)` line via regex/AST to rebuild object metadata + the machine script.
 
 ### 3.2 Configuration model
-`simulation_config` is a nested dict with four sections, seeded from
+`simulation_config` is a nested dict with five sections, seeded from
 `DEFAULT_SIMULATION_CONFIG` and overridden by kwargs (`_apply_simulation_kwargs`) or the
 user script's `simulation_config` literal:
 - `controlDict`: `startTime`, `endTime`, `deltaT`/`delta`, `writeInterval`
 - `decomposeParDict`: `parallel` ("Y"/"N"), `cores` (even int ≥ 2, default 4; validated by
   `_resolve_cores` at construction when parallel)
-- `fields`: `U/T/p/k/epsilon` → `internalField` (and `U.value`)
+- `turbulenceProperties`: `model` (`"kEpsilon"` default, or `"kOmegaSST"`; validated and
+  canonicalised by `turbulence_models.resolve_model_name` at construction)
+- `fields`: `U/T/p/k/epsilon/omega` → `internalField` (and `U.value`). The k/epsilon/omega
+  defaults are **not** in `DEFAULT_SIMULATION_CONFIG`: `_normalize_simulation_config` fills
+  them from the selected model's `default_fields`, and warns (once) when the user set a field
+  the model does not solve (e.g. `epsilon_internalField` under kOmegaSST)
 - `monitoring`: `plot_residuals` (bool)
 
 **Friendly kwarg aliases** accepted by the `Simulation(...)` constructor:
-`startTime, endTime, delta/deltaT, writeInterval, parallel, cores, plot_residuals`, and
-`T_internalField/T_Field` (→ `fields.T.internalField`), same for `p_/k_/epsilon_/U_`.
+`startTime, endTime, delta/deltaT, writeInterval, parallel, cores, turbulenceModel,
+plot_residuals`, and `T_internalField/T_Field` (→ `fields.T.internalField`), same for
+`p_/k_/epsilon_/omega_/U_`.
 
 ### 3.3 Per-object metadata (drives boundary conditions)
 When a geometry object is recorded, **inline simulation keys** are stripped from the geometry
@@ -117,19 +125,25 @@ V_Flow, metabolic_heat_W, emissivity, …). Everything else stays a geometry arg
 
 ### 3.5 Execution engine classes
 - **`OpenFOAMCase`** — directory structure (`constant/`, `constant/polyMesh/`, `0/`, `system/`)
-  and `gerar_arquivos_base` which writes all base dicts (`g`, `thermophysicalProperties`,
-  `turbulenceProperties`, `controlDict`, `decomposeParDict`, `fvOptions`, `fvSchemes`,
-  `fvSolution`). `controlDict` is parametrized from `controlDict` cfg; `decomposeParDict` is
-  dropped for serial runs. Also holds the **resume detectors**: `mesh_geometry_ready()`,
-  `mesh_converted()`, `fields_ready()`, `decomposed()`, `done_marker()`/`is_complete()`.
+  and `gerar_arquivos_base` which writes all base dicts. `g`, `thermophysicalProperties`,
+  `turbulenceProperties`, `controlDict`, `fvOptions`, `fvSchemes` and `fvSolution` come from the
+  turbulence model profile (§3.7), with run control from the `controlDict` cfg;
+  `decomposeParDict` (`_DECOMPOSE_PAR_DICT`) is model-independent and dropped for serial runs.
+  Also holds the **resume detectors**: `mesh_geometry_ready()`, `mesh_converted()`,
+  `fields_ready()`, `decomposed()`, `done_marker()`/`is_complete()`, and
+  `check_turbulence_model(model)`, which raises when `0/` lacks the model's
+  `dissipation_field` (it was written for the other model).
 - **`SalomeMesher`** — runs `"<salome_exe>" -t "<machine_script>"` via `shell=True` (batch mode)
   to produce `Mesh_1.unv`. Default exe: `c:\SALOME-9.15.0\run_salome.bat`.
 - **`BoundaryManager`** — after conversion: `editar_boundary` infers each patch's OpenFOAM type
   (`wall`/`inlet`/`outlet`) from its name using `object_types` (patches are named after the
-  object's `name=`; `inlet_<dipVar>`, `outlet`, `wall` special-cased). `generate_all_fields`
-  writes `0/{U,alphat,epsilon,k,nut,p,p_rgh,T}` with per-patch BCs, pulling per-object values
-  from `object_simulation` (T_Face for person/table/dip walls — dip walls are zeroGradient when T_Face is omitted —,
-  T_Flow/V_Flow for dip inlets).
+  object's `name=`; `inlet_<dipVar>`, `outlet`, `wall` special-cased), then resolves the
+  turbulence model profile and its `fields_config`. `generate_all_fields` writes one `0/` file
+  per field (`U alphat epsilon|omega k nut p p_rgh T`): for each patch, `_patch_context`
+  resolves the per-object values from `object_simulation` into a `PatchContext` (T_Face for
+  person/table/dip walls — dip walls are adiabatic when T_Face is omitted —, T_Flow/V_Flow for
+  dip inlets, the room T_Face as outlet backflow temperature), and the profile renders the
+  boundary condition (`boundary_condition`, `render_field_file`).
 - **`OpenFOAMRunner`** — writes `comandos_1.sh` (mesh prep) and `comandos_2.sh` (solver) and runs
   them through `wsl bash`. Reads `parallel`, `cores` and `plot_residuals` from config. Decomposition is
   bash-guarded by counting `processor*/` dirs (`_bash_decompose_block`), and parallel runs end
@@ -151,6 +165,32 @@ V_Flow, metabolic_heat_W, emissivity, …). Everything else stays a geometry arg
   calls), so resume-by-folder requires `Mesh_1.unv` to already exist — i.e. the common
   mid-solver interruption. Earlier interruptions: re-run the original geometry script (also
   idempotent now).
+
+### 3.7 Turbulence model profiles (`src/turbulence_models/`)
+Everything in a case whose content depends on the turbulence model lives in one module per
+model, selected by `turbulenceProperties.model` (`turbulenceModel=` kwarg):
+
+| Module | Model | What it writes |
+|---|---|---|
+| `k_epsilon.py` | `KEpsilon` — `"kEpsilon"`, the default | the original NEMOS case; its templates were moved verbatim from `Simulation.py`, so its output is byte-identical to earlier versions — **do not reformat those strings**, the indentation inside the triple quotes is part of the files |
+| `k_omega_sst.py` | `KOmegaSST` — `"kOmegaSST"` | the reviewed base case (model review F1–F11): SST + real air properties, second-order schemes, opening/inlet fixes, `buoyancyTurbSource`, monitors |
+
+`base.py` defines the interface (`TurbulenceModel`): `name`, `dissipation_field`,
+`default_fields`, `constant_files()`, `system_files(start, end, deltaT, writeInterval)`,
+`fields_config(fields_cfg)`, `boundary_condition(field, ctx)`, `render_field_file(...)`, plus
+`PatchContext` and the shared helpers `foam_file()` / `uniform_scalar()`. `__init__.py` holds
+the registry: `get_model(name_or_config)` (a missing name means kEpsilon, so old
+`.nemos_state.json` files keep working) and `resolve_model_name` (case, `-`, `_` and spaces
+ignored; unknown names raise `ValueError`).
+
+The split of responsibilities: `Simulation.py` keeps everything model-independent — folders,
+`decomposeParDict`, `caso.foam`, patch classification and the per-object values (resolved into
+a `PatchContext` per patch); the profile turns those into dictionary and boundary-condition text.
+
+**Adding a model:** subclass `TurbulenceModel` in a new module, set `dissipation_field` to the
+field only that model writes (the case guard relies on it), keep `T` last in `fields_config`
+(`fields_ready()` treats `0/T` as "all fields written"), and add an instance to `_MODELS` in
+`__init__.py`. Nothing in `Simulation.py` needs to change.
 
 ---
 
@@ -182,7 +222,8 @@ Manager turns one templated script into **N simulations**, one per index of the 
 ## 5. Entry-point scripts & the resume scripts
 
 All runnable scripts live in `examples/`; each inserts `src/` on `sys.path` itself,
-so they run from any working directory. `src/` holds only the five library modules.
+so they run from any working directory. `src/` holds only the five library modules and the
+`turbulence_models/` package (§3.7).
 
 - `examples/01_single_run.py` — single run (recording mode): define `Simulation(...)`, build
   Room/People/Dips/Table/Mesh, `mesh.create_mesh(export=True)`, then `nemos.run(sim)`.
@@ -205,7 +246,7 @@ To force a clean redo, delete the relevant artifacts (`.nemos_done`, and optiona
 <case>/
   constant/            thermophysicalProperties, turbulenceProperties, g, polyMesh/boundary
   system/              controlDict, fvSchemes, fvSolution, fvOptions, (decomposeParDict)
-  0/                   U T p p_rgh k epsilon nut alphat   (generated field files)
+  0/                   U T p p_rgh k nut alphat + epsilon (kEpsilon) or omega (kOmegaSST)
   Mesh_1.unv           SALOME mesh (imported by ideasUnvToFoam)
   processor0..N-1/     decomposition, one per core (parallel runs)
   log.reconstructPar   automatic reconstructPar -latestTime output (parallel runs)
@@ -214,6 +255,7 @@ To force a clean redo, delete the relevant artifacts (`.nemos_done`, and optiona
   comandos_2.sh        WSL solver script
   caso.foam            empty marker file for ParaView / PyVista readers
   log.simulation       solver stdout
+  postProcessing/      monitors: yPlus, wallHeatFlux, fieldMinMax, outFlow, probes (kOmegaSST)
   residuals.png        residual convergence plot
   .nemos_state.json    saved config/metadata (enables resume-by-folder)
   .nemos_done          marker: this case finished successfully
@@ -229,7 +271,8 @@ For a sweep, the root also holds `SIM_0..N/` (each like above), `scripts/script_
 - Every geometry object **requires `name=`**; patch names in OpenFOAM derive from it.
 - Sweep lists must be **equal length and non-empty**.
 - The mesh file must be named **`Mesh_1.unv`**.
-- **Solver**: `buoyantSimpleFoam` (steady, buoyant), kEpsilon RAS, Boussinesq. Parallel uses
+- **Solver**: `buoyantSimpleFoam` (steady, buoyant), Boussinesq, RAS `kEpsilon` (default) or
+  `kOmegaSST` (`turbulenceModel=`, §3.7). Parallel uses
   `cores` subdomains (default 4) with the `scotch` method (`numberOfSubdomains <cores>`,
   `mpirun -np <cores>`).
 - **Hardcoded environment paths**: SALOME at `c:\SALOME-9.15.0\run_salome.bat`; OpenFOAM under
@@ -238,6 +281,11 @@ For a sweep, the root also holds `SIM_0..N/` (each like above), `scripts/script_
 - `plot_residuals=True` (default) makes the solver run **synchronously** (needed to drain stdout).
 - `startFrom latestTime` in `controlDict` is what lets the solver resume natively — the resume
   feature relies on it plus the guarded `decomposePar`.
+- **A case folder belongs to one turbulence model.** `0/epsilon` vs `0/omega` tells which;
+  `setup_workflow` raises before rewriting anything when the configured model differs
+  (`OpenFOAMCase.check_turbulence_model`). It never deletes files.
+- **kEpsilon output is byte-identical to the pre-profile code.** Treat a diff in a generated
+  kEpsilon case as a regression.
 - **Y is the vertical axis.** `Room(dy=...)` is the height; `x`/`z` are the floor plane.
 - `src/GeoMesh.py` must be copied into SALOME's `site-packages` after every edit — the
   repository copy and the installed copy are unrelated files. See
@@ -259,7 +307,7 @@ mechanism, or SALOME.
 Both expose a `LoadSimulation(sim_path, time_step=None)` class built on
 `pv.OpenFOAMReader`, and both require **`<case>/caso.foam`** — an empty marker
 file, ParaView's convention for opening a case directory. `OpenFOAMCase` writes it
-during setup ([Simulation.py:525](src/Simulation.py#L525)); older cases predate
+during setup ([Simulation.py:238](src/Simulation.py#L238)); older cases predate
 that and need it created by hand.
 
 Three things to know before touching them:

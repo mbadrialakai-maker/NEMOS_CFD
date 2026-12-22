@@ -7,7 +7,8 @@ people, two air diffusers and a circular table, mesh it in SALOME, build the
 OpenFOAM case and run the solver.
 
 Demonstrates : Simulation (recording mode), Room, Person_seated, Dip_type_01,
-               Table_circular, ceiling openings, Mesh, mesh quality check
+               Table_circular, ceiling openings, Mesh, mesh quality check,
+               choosing the turbulence model (turbulenceModel=)
 Runtime      : ~5-15 min for the mesh, hours for the simulation
 Produces     : cases/01_single_run/ with Mesh_1.unv, 0/, constant/, system/,
                residuals.png, log.simulation and a .nemos_done marker
@@ -34,6 +35,10 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
+	# "kEpsilon" (default) or "kOmegaSST". With "kOmegaSST", replace the
+	# epsilon line below by omega_internalField (or drop both turbulence
+	# lines to use that model's defaults) -- see docs/api-reference.md.
+	turbulenceModel="kEpsilon",
 	T_internalField="uniform 300",
 	p_internalField="uniform 101325",
 	k_internalField="uniform 0.001",

@@ -18,7 +18,7 @@ from WSL.
 
 | # | Script | Drives | What it adds | Rough runtime |
 |---|---|---|---|---|
-| 01 | [01_single_run.py](01_single_run.py) | `Simulation` | The whole pipeline end to end: room, people, diffusers, table, mesh, solver. **Start here.** | ~15–40 min |
+| 01 | [01_single_run.py](01_single_run.py) | `Simulation` | The whole pipeline end to end: room, people, diffusers, table, mesh, solver. Also where to choose the turbulence model (`turbulenceModel=`). **Start here.** | ~15–40 min |
 | 02 | [02_classroom.py](02_classroom.py) | `Simulation` | A bigger, busier room; `Dip_type_00`, rectangular tables, floor openings | longer than 01 |
 | 03 | [03_sweep_conditions.py](03_sweep_conditions.py) | `Manager` | 5 runs varying boundary conditions; meshes once and shares it | hours |
 | 04 | [04_sweep_mesh.py](04_sweep_mesh.py) | `Manager` | 5 runs varying mesh refinement — a mesh-independence study; meshes 5 times | many hours |
