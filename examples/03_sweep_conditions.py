@@ -34,6 +34,7 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
+    cores=4,
 	turbulenceModel="kOmegaSST",
 	T_internalField="uniform 300",
 	p_internalField="uniform 101322",
@@ -61,13 +62,13 @@ a.insert_ceiling_opening(x=2.5, z=0.5, d=0.1)
 a.insert_ceiling_opening(x=0.5, z=0.5, d=0.1)
 a.insert_ceiling_opening(x=2.5, z=2.5, d=0.1)
 a.add([b, c, d, e, f])
-#a.add_box_volume(person=c, H_Tubo=1.2)
-#a.add_box_volume(person=d)
-#a.add_cilinder(dip=e)
-#a.add_cilinder(dip=f)
+a.add_box_volume(person=b, H_Tubo=1.2)
+a.add_box_volume(person=c)
+a.add_cilinder(dip=d)
+a.add_cilinder(dip=e)
 mesh = nemos.Mesh(a, "testing")
 mesh.create_mesh(export=True)
-mesh.check_quality("AspectRatio", element_type="FACE", comparison=">", threshold=5)
+#mesh.check_quality("AspectRatio", element_type="FACE", comparison=">", threshold=5)
 
 scripts = sim.build_machine_script()
 nemos.main(scripts)

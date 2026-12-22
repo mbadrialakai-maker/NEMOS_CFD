@@ -35,6 +35,7 @@ sim = nemos.Simulation(
 	delta=0.1,
 	writeInterval=100,
 	parallel="Y",
+    cores=4,
 	# "kOmegaSST" (the default) or "kEpsilon". For "kEpsilon", use
 	# k_internalField="uniform 0.001" and replace the omega line below by
 	# epsilon_internalField="uniform 1e-5" -- see docs/api-reference.md.
@@ -64,6 +65,6 @@ a.add_cilinder(dip=e)
 # presets existed. Sizes, prism layers and RAM: docs/api-reference.md.
 mesh = nemos.Mesh(a, "testing")
 mesh.create_mesh(export=True)
-mesh.check_quality("AspectRatio", element_type="FACE", comparison=">", threshold=5)
+#mesh.check_quality("AspectRatio", element_type="FACE", comparison=">", threshold=5)
 
 case = nemos.run(sim)
