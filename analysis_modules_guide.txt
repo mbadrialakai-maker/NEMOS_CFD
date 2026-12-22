@@ -1,0 +1,796 @@
+===============================================================================
+ NEMOS_CFD - ANALYSIS MODULES GUIDE
+ Every feature of NEMOS_SimulationAnalysis.py and NEMOS_MeshAnalysis.py,
+ and how the example scripts 06 / 07 use them.
+===============================================================================
+
+ Written from the source code as of commit 1b049f7 (2026-12-22). Where the
+ code behaves differently from what its comments or the docs suggest, this
+ guide describes what the CODE actually does, and flags it with  [!].
+
+
+-------------------------------------------------------------------------------
+ CONTENTS
+-------------------------------------------------------------------------------
+  0. Overview and quick reference
+  1. Before you start (prerequisites)
+  2. NEMOS_SimulationAnalysis.py  (flow-field post-processing)
+       2.1 LoadSimulation           - open a finished case
+       2.2 SimulationAnalysis       - slices, point values, probes
+       2.3 Regularization           - resample onto a regular 2D/3D grid
+  3. NEMOS_MeshAnalysis.py  (mesh quality)
+       3.1 LoadSimulation           - mesh-module version
+       3.2 MeshVerification         - mesh views, quality metrics, growth rate
+       3.3 Cell-quality measure names
+  4. The example scripts (06_analysis.py, 07_analysis_full.py)
+  5. Output files reference
+  6. Known issues and gotchas (summary)
+  7. Data the modules do NOT read
+  8. Ready-to-use recipes
+
+
+===============================================================================
+ 0. OVERVIEW AND QUICK REFERENCE
+===============================================================================
+
+ There are two analysis modules. Both read a FINISHED OpenFOAM case from disk
+ via PyVista. Neither of them runs anything in OpenFOAM.
+
+   NEMOS_SimulationAnalysis.py -> "What does the flow look like?"
+       Temperature/velocity/pressure slices, values at a point or region,
+       probe time histories, export of the field onto a regular grid
+       (Excel / CSV).
+
+   NEMOS_MeshAnalysis.py       -> "Is my mesh any good?"
+       Pictures of the mesh, per-cell quality metrics (skewness, Jacobian,
+       volume, ...), and near-wall growth rate.
+
+ Typical flow:
+
+     LoadSimulation(case)  --->  SimulationAnalysis(sim)   (slices, probes)
+                           --->  Regularization(sim)       (grids, export)
+                           --->  MeshVerification(sim)     (mesh quality)
+
+ QUICK REFERENCE
+ ---------------
+ Module / class / method                 What it gives you
+ ---------------------------------------  ------------------------------------
+ SimulationAnalysis.LoadSimulation
+   LoadSimulation(path, time_step=None)    opens the case (last time default)
+   .set_time(t)                            switch the active time
+   .available_times / .time_step           times on disk / active time
+   .internal_mesh / .boundaries / .mesh    PyVista data
+   ._list_boundaries()                     list of boundary block names
+   ._read_field_probe(...)                 raw probe file reader
+
+ SimulationAnalysis
+   .plot(field, out_dir, plane, value, clim)        slice PNG
+   .get_point_value(point, type, radius, field)     prints stats at point/region
+   .get_probe_data(probe, field, magnitude, ...)    probe history arrays / df
+   .plot_probe(probe, field, magnitude)             matplotlib window
+   .probe_to_excel(probe, field, ...)               [!] currently broken
+
+ Regularization
+   .reg2D(out_dir, n1, n2, plane, value)            2D grid -> df + .xlsx
+   .save_plot_2D_reg(plane, scalar, ...)            PNG of the 2D grid
+   .plot_2D(plane, scalar, clim)                    interactive window
+   .reg3D(nx, ny, nz, out_dir)                      3D grid -> df + .csv
+   .save_plot_3D_reg(grid, scalar, ...)             PNG of the 3D grid
+   .plot_reg_3D(grid, scalar, clim)                 interactive window
+
+ MeshAnalysis.LoadSimulation
+   LoadSimulation(path, time_step=None)    opens the case (no set_time)
+
+ MeshVerification
+   .plot_mesh(plane, value)                         interactive mesh slice
+   .save_plot_mesh(filename, out_dir, plane, value) mesh slice PNG
+   .quality_df(measurement)                         per-cell metric DataFrame
+   .quality_df_to_csv(df, filename, out_dir)        save that DataFrame
+   .quality_plot(measurement, filename, plane, ...) metric slice PNG
+   .growth_rate_df()                                near-wall growth DataFrame
+   .growth_rate_df_to_csv(filename, out_dir)        save growth-rate CSV
+   .plot_growth_rate(filename, plane, out_dir, ...) growth-rate PNG
+
+
+===============================================================================
+ 1. BEFORE YOU START (PREREQUISITES)
+===============================================================================
+
+ 1) The case must have finished running (NEMOS writes a `.nemos_done`
+    marker in the case folder).
+
+ 2) `caso.foam` must exist at the case root. It is an empty file that
+    PyVista/ParaView uses as an entry point. NEMOS writes it automatically
+    during setup (Simulation.py). For old cases, just create an empty file
+    with that name (example 07 does this for you).
+
+ 3) Parallel runs: NEMOS runs `reconstructPar -latestTime` automatically
+    when the solver ends, so you will see only time 0 and the LAST time.
+    Intermediate times stay inside processor*/ and are invisible here.
+    Cases that finished before this feature was added need one manual run:
+        wsl bash -c "source /usr/lib/openfoam/openfoam2312/etc/bashrc && \
+                     cd /mnt/c/.../your_case && reconstructPar -latestTime"
+    Symptom if you forget: the case looks like it has no results past 0.
+
+ 4) Python packages: pyvista, numpy, pandas, matplotlib, openpyxl (needed
+    for .xlsx output), scipy (needed by NEMOS_MeshAnalysis).
+
+ 5) Importing: the modules live in src/, so scripts add it to sys.path:
+        import sys; from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        import NEMOS_SimulationAnalysis as nemos
+        import NEMOS_MeshAnalysis as mesh_an
+    Both modules define a class called `LoadSimulation`, so import them
+    under different names (as above) if you use both.
+
+ 6) Coordinate convention in NEMOS rooms: Y IS VERTICAL. The default probes
+    sit at heights y = 0.1 / 1.1 / 1.7 m. So:
+        plane="xz", value=1.1   -> horizontal cut at seated-head height
+        plane="xy" or "yz"      -> vertical cuts
+
+
+===============================================================================
+ 2. NEMOS_SimulationAnalysis.py
+===============================================================================
+
+ Three classes: LoadSimulation -> SimulationAnalysis, Regularization.
+
+-------------------------------------------------------------------------------
+ 2.1 LoadSimulation(sim_path, time_step=None)
+-------------------------------------------------------------------------------
+ Opens an OpenFOAM case and loads one time step.
+
+ ARGUMENTS
+   sim_path   Folder of the case (the one containing caso.foam).
+   time_step  Time to load. None = last written time. Must match one of the
+              times on disk (compared with np.isclose).
+
+ RAISES
+   ValueError         sim_path empty, no time steps found, invalid time_step
+   FileNotFoundError  caso.foam missing
+
+ ATTRIBUTES
+   .sim_path         the path you passed
+   .case             the pv.OpenFOAMReader object (full PyVista reader)
+   .available_times  list of times on disk, e.g. [0.0, 2000.0]
+   .time_step        currently active time
+   .mesh             pv.MultiBlock: everything the reader returned
+   .internal_mesh    the fluid volume (pv.UnstructuredGrid) with all fields
+                     (T, U, p, p_rgh, k, epsilon or omega, nut, alphat, ...).
+                     None if the reader did not return an "internalMesh".
+   .boundaries       dict {block name: PyVista data} of every block other than
+                     internalMesh. Depending on PyVista/VTK settings, patches
+                     may show up grouped under a single "boundary" block.
+
+ Useful things to print about a case:
+   sim.internal_mesh.array_names     -> which fields you can plot
+   sim.internal_mesh.bounds          -> (xmin, xmax, ymin, ymax, zmin, zmax)
+   sim.internal_mesh.n_cells
+
+ METHODS
+   .set_time(t)
+       Switches the active time and re-reads mesh, internal_mesh and
+       boundaries. Does NOT validate t (unlike the constructor), so pass a
+       value taken from .available_times.
+       [!] SimulationAnalysis keeps the mesh it saw when it was created, so
+           create SimulationAnalysis AFTER set_time (or re-create it).
+           See 2.2.
+
+   ._list_boundaries()
+       Returns list(self.boundaries.keys()). Private by name, but the
+       examples use it.
+
+   __repr__  ->  Simulation(path='...', time_step=..., n_boundaries=...)
+
+   ._read_field_probe(probe_path, field, time=None, return_type="numpy")
+       Low-level reader for OpenFOAM `probes` output files. It is private by
+       name but useful, and it is the WORKING way to get probe data straight
+       into a DataFrame/Excel (see 2.2 probe_to_excel).
+
+       probe_path   Folder name inside <case>/postProcessing/ (e.g. "probes")
+                    or an absolute path.
+       field        File name to read: "T", "U", "k", "p", ...
+       time         None = read and merge ALL time sub-folders (restarts create
+                    several: probes/0/, probes/1500/, ...), sorted by time with
+                    duplicate times removed. Give a value to read only one
+                    folder; str(time) must equal the folder name exactly
+                    (time=0 finds "0", time=0.0 looks for "0.0" and fails).
+       return_type  "numpy" (default) or "dataframe".
+
+       Returns
+         numpy:      (times, values, labels)
+                     times  -> 1D array
+                     values -> 1D if there is one column, otherwise 2D with
+                               ALL columns side by side. For a vector field
+                               with 3 probes that is 9 columns:
+                               p0x p0y p0z p1x p1y p1z p2x p2y p2z
+                     labels -> ["Probe 0 (1.5 0.1 1.5)", "Probe 1 (...)", ...]
+         dataframe:  (df, labels)    <- note: a TUPLE, not just the df
+                     columns "Time", "<field>" or "Time", "<field>_0", ...
+
+-------------------------------------------------------------------------------
+ 2.2 SimulationAnalysis(sim)
+-------------------------------------------------------------------------------
+ Takes a LoadSimulation object. Raises ValueError if sim is None.
+
+ [!] It stores sim.internal_mesh at construction time. If you call
+     sim.set_time(...) later, .plot() and .get_point_value() keep using the
+     OLD time's data, while the file name of .plot() shows the NEW time
+     (it reads the time live from the reader). Always create a new
+     SimulationAnalysis after changing time.
+     (Probe methods read files from disk, so they are not affected.)
+
+ -- plot(parameter, out_dir, plane="xy", value=None, clim=None) --------------
+ Cuts the domain with a plane and saves a colour-map PNG of one field.
+
+   parameter  Field name; must be in sim.internal_mesh.array_names.
+              Examples: "T", "U", "p", "p_rgh", "k", "epsilon", "omega",
+              "nut", "alphat".
+   out_dir    Folder for the PNG (created if missing).
+   plane      "xy" (normal = z), "xz" (normal = y), "yz" (normal = x).
+              Case-insensitive.
+   value      Position of the plane along its normal axis. None = centre of
+              the domain bounding box. E.g. plane="xz", value=1.1 -> cut at
+              y = 1.1 m.
+   clim       (min, max) to fix the colour scale. Use the SAME clim when you
+              want to compare images (e.g. different times or cases).
+
+   Automatic conversions (applied to what is drawn):
+     scalar field           -> drawn as-is
+     "TPrime2Mean"          -> sqrt(value), drawn as "T_rms"
+     vector (3 components)  -> magnitude, drawn as "<name>_mag"  (U -> U_mag)
+     sym. tensor (6 comps)  -> sqrt(xx+yy+zz), drawn as "<name>_rms"
+     anything else          -> first component, "<name>_0"
+
+   Output: <out_dir>/<parameter>_<plane>_<time>.png
+           time written with 3 decimals, "." replaced by "_"
+           e.g.  T_xy_2000_000.png
+           2400 x 1800 px, white background, "jet" colormap, vertical colour
+           bar on the right. Rendered off-screen: no window opens.
+   Returns: None.
+
+   [!] The file name does not include `value`. Two cuts of the same field on
+       the same plane at different positions OVERWRITE each other. Rename or
+       move the file between calls (or use different out_dir folders).
+
+ -- get_point_value(point_location, geometric_type=None,
+                    interpolation_radius=0.1, field='T') ----------------------
+ Samples a field at a point or over a small shape and PRINTS statistics.
+
+   point_location        [x, y, z] (exactly 3 numbers)
+   field                 field name (KeyError lists the available ones)
+   geometric_type        what gets sampled:
+     None      the single point. (interpolation_radius is ignored, std = 0)
+     "sphere"  842 points ON THE SURFACE of a sphere of radius r.
+               [!] Not the inside of the sphere.
+     "plane"   11 x 11 = 121 points on a flat square of SIDE r (not 2r),
+               centred on the point and parallel to the xy plane
+               (so it stands vertically in a NEMOS room).
+     "box"     [!] only the 8 CORNERS of a cube of side 2r.
+   interpolation_radius  r above, must be > 0. Default 0.1.
+
+   Printed dictionary:
+     {'mean', 'min', 'max', 'std', 'n_points', 'n_invalid', 'field'}
+       n_points  = sampled points that fell inside the fluid
+       n_invalid = sampled points outside the fluid (inside a manikin,
+                   outside the room...). These are excluded from the stats.
+
+   [!] Returns None: it prints the dict but you cannot store it in a
+       variable. See recipe 8.4 for a way to get the numbers.
+   [!] For vectors (field="U"), the stats are computed over Ux, Uy, Uz all
+       mixed together, NOT over |U|. That is rarely what you want; use
+       Regularization or recipe 8.4 to get |U|.
+
+   Raises ValueError if the point/shape is completely outside the mesh, the
+   point does not have 3 values, or the radius is <= 0.
+
+ -- get_probe_data(probe_path, field, magnitude=False, rms=False,
+                   return_dataframe=False) ------------------------------------
+ Reads a probe time history and organises it per probe.
+
+   probe_path  folder name in <case>/postProcessing/ (e.g. "probes") or an
+               absolute path. Reads and merges ALL time sub-folders.
+   field       "T", "U", "k", "p", ... (must have been listed in the probe
+               block of controlDict)
+   magnitude   only for field "U": True -> |U| instead of components
+   rms         [!] not used by the code. Tensor fields are always converted.
+   return_dataframe  see below
+
+   How it decides the number of components (by field NAME):
+     "U"                              -> vector (3)
+     "R", "ReStress", "UPrime2Mean"   -> symmetric tensor (6), always
+                                         returned as sqrt(xx+yy+zz)
+     anything else                    -> scalar
+     [!] Other vector fields (e.g. "UMean") are treated as scalars and come
+         back as flat columns.
+
+   Returns (return_dataframe=False):  (times, data, labels)
+     scalar, 1 probe     data shape (n_times,)
+     scalar, N probes    data shape (n_times, N)
+     U                   data shape (n_times, N, 3)
+     U, magnitude=True   data shape (n_times, N)
+     tensor              data shape (n_times, N)
+     labels              ["Probe 0 (x y z)", ...]
+
+   Returns (return_dataframe=True):  ONLY a DataFrame (no tuple!)
+     1 column of data -> columns "Time", "<field>"
+     2D data          -> columns "Time", "Probe_0", "Probe_1", ...
+     3D data (U comp.)-> columns "Time", "P0_0", "P0_1", "P0_2", "P1_0", ...
+                         (P<probe>_<component>, component 0/1/2 = x/y/z)
+
+ -- plot_probe(probe_path, field, magnitude=False, figsize=(10, 5)) ----------
+ Opens matplotlib windows with the probe history (time on the x axis).
+
+   scalar field          -> one figure, one line per probe
+   "U", magnitude=True   -> one figure, |U| per probe
+   "U", magnitude=False  -> ONE FIGURE PER PROBE, lines Ux, Uy, Uz
+                            [!] title shows the literal text "U - labels[p]"
+                            instead of the probe name (f-string bug)
+
+   [!] It calls plt.show(): the script stops until you close each window,
+       and nothing is saved to disk. To save PNGs, use get_probe_data and
+       plot yourself (recipe 8.3).
+
+ -- probe_to_excel(probe_path, field, output_excel=None, time=None) ----------
+ Intended: export a probe history to .xlsx (default name "<field>.xlsx").
+
+   [!] CURRENTLY BROKEN. It calls self._read_field_probe, which exists on
+       LoadSimulation, not on SimulationAnalysis -> AttributeError. (Even
+       with that fixed, it would also need to unpack the (df, labels) tuple.)
+       Example 07 wraps it in try/except and uses this working equivalent:
+
+           df, labels = sim._read_field_probe("probes", "T",
+                                              return_type="dataframe")
+           df.to_excel("probe_T.xlsx", index=False)
+
+-------------------------------------------------------------------------------
+ 2.3 Regularization(sim)
+-------------------------------------------------------------------------------
+ OpenFOAM meshes are unstructured (cells of all sizes and shapes). This class
+ interpolates the solution onto a REGULAR, evenly spaced grid, which is what
+ you want for spreadsheets, MATLAB/Excel plots, comparisons between cases
+ with different meshes, or machine-learning datasets.
+
+ Takes a LoadSimulation object. Raises ValueError if sim is None.
+
+ Note: unlike SimulationAnalysis, Regularization reads sim.internal_mesh
+ LIVE on every call, so sim.set_time(...) does take effect without
+ re-creating it. (Comments in the examples and ARCHITECTURE.md say to
+ re-create it anyway; doing so is harmless.)
+
+ Grid points that fall outside the fluid (inside a manikin, a piece of
+ furniture, etc.) are marked invalid: they are dropped from the DataFrame and
+ shown transparent / NaN in the plots.
+
+ [!] reg2D and reg3D REQUIRE both "T" and "U" fields in the case
+     (hard-coded). Other fields are still interpolated into the returned
+     PyVista object, but only T and U go into the table.
+
+ -- reg2D(out_dir, n1, n2, plane="xy", value=None) ---------------------------
+ Builds an n1 x n2 regular grid on a plane that covers the whole domain
+ bounding box and samples the solution on it.
+
+   out_dir  folder for the Excel file
+   n1, n2   number of points along the two in-plane axes, in the order of the
+            plane's letters:
+              "xy": n1 along x, n2 along y
+              "xz": n1 along x, n2 along z
+              "yz": n1 along y, n2 along z
+   plane    "xy", "xz", "yz"
+   value    plane position along the normal axis (None = domain centre)
+
+   Returns (df, plane_sampled)
+     df             pandas DataFrame, only points inside the fluid, columns:
+                    X, Y, Z, T, Ux, Uy, Uz, U   (U = |U|)
+     plane_sampled  pv.StructuredGrid holding EVERY interpolated field
+                    (T, U, p, k, ...), plus "vtkValidPointMask" (1 = inside
+                    the fluid) and field_data "plane"/"value". Pass it to
+                    save_plot_2D_reg / plot_2D.
+
+   Writes: <out_dir>/Sim_points_2D_<plane>_t<time>.xlsx
+           [!] value is not in the file name: two cuts on the same plane
+               overwrite each other.
+           Excel limit is 1,048,576 rows, and writing .xlsx is slow for large
+           grids. 120 x 120 = 14,400 points is comfortable.
+
+ -- save_plot_2D_reg(plane_sampled, scalar="T", filename="2D.png",
+                     out_dir="", clim=None) ------------------------------------
+ Saves a PNG of a reg2D result.
+   scalar    any name in plane_sampled.array_names. Vectors are converted to
+             magnitude automatically (U -> U_mag).
+   filename  ".png" is appended if missing
+   out_dir   "" = current working directory
+   clim      (min, max) colour range
+   Invalid points (outside the fluid) are transparent for T and U.
+   [!] Only T and U are masked. Other fields (p, k, ...) are not, and may
+       show up as 0 inside solids, which can stretch the colour scale.
+       Pass a clim to avoid this.
+   Image: PyVista default window size, jet colormap, camera aligned with the
+   plane.
+
+ -- plot_2D(plane_sampled, scalar="T", clim=None) -----------------------------
+ Same picture in an interactive PyVista window (rotate/zoom). Blocks the
+ script until the window is closed.
+
+ -- reg3D(nx, ny, nz, out_dir) -------------------------------------------------
+ Same idea as reg2D, but a full 3D block of nx * ny * nz points over the
+ domain bounding box.
+   [!] Argument order differs from reg2D: out_dir comes LAST.
+   Cost grows with nx*ny*nz: 50^3 = 125k points is fine, 60^3 = 216k is
+   already heavy.
+
+   Returns (df, grid_sampled)
+     df            same columns as reg2D (X, Y, Z, T, Ux, Uy, Uz, U)
+     grid_sampled  pv.StructuredGrid with every field, plus field_data
+                   nx, ny, nz
+
+   Writes: <out_dir>/Sim_points_3D_t<time>.csv   (CSV, not Excel)
+
+ -- save_plot_3D_reg(grid_sampled, scalar="T", filename="3D.png",
+                     out_dir="", clim=None) ------------------------------------
+ Saves a PNG of the 3D grid (85% opacity, jet colormap). Vectors become
+ magnitudes.
+   Note: what you mostly see is the outer surface of the block. For views
+   of the interior, use reg2D slices or SimulationAnalysis.plot.
+
+ -- plot_reg_3D(grid_sampled, scalar="T", clim=None) ---------------------------
+ Interactive version of the above. Blocks until closed.
+
+
+===============================================================================
+ 3. NEMOS_MeshAnalysis.py
+===============================================================================
+
+ Two classes: LoadSimulation -> MeshVerification.
+ There is NO example script for this module. See recipe 8.5.
+
+-------------------------------------------------------------------------------
+ 3.1 LoadSimulation(sim_path, time_step=None)   (mesh-module version)
+-------------------------------------------------------------------------------
+ Same job and same attributes as the one in NEMOS_SimulationAnalysis
+ (.sim_path, .case, .available_times, .time_step, .mesh, .internal_mesh,
+ .boundaries, __repr__). Differences:
+   - Its error message for a bad time_step lists the available times.
+   - It has NO public set_time() (only private _load_time / _validate_time).
+   - It has NO probe reader.
+
+ Tip: MeshVerification only uses .internal_mesh and .boundaries, so you can
+ also pass it a NEMOS_SimulationAnalysis.LoadSimulation object and load the
+ case only once.
+
+ For a steady case the mesh is the same at every time step, so which time
+ you load does not matter for mesh analysis.
+
+-------------------------------------------------------------------------------
+ 3.2 MeshVerification(sim)
+-------------------------------------------------------------------------------
+ Raises ValueError if the case has no internalMesh.
+
+ Plane arguments (plane/value) mean the same thing everywhere:
+   plane = "xy" | "xz" | "yz",  value = position along the normal axis,
+   None = domain centre.
+
+ -- plot_mesh(plane="xy", value=None) ----------------------------------------
+ Interactive window (400 x 300) showing a slice of the mesh with cell edges
+ drawn. Also prints the number of cells cut by the slice. Blocks until the
+ window is closed. Useful to look at refinement zones and boundary layers.
+
+ -- save_plot_mesh(filename="mesh.png", out_dir="", plane="xy",
+                   value=None) -----------------------------------------------
+ Same view saved as a PNG. ".png" is appended if missing; out_dir "" =
+ current working directory.
+   Note: the image is only 400 x 300 px, so fine meshes can look like a
+   solid block. Zoom in interactively (plot_mesh) for detail.
+
+ -- quality_df(measurement) ---------------------------------------------------
+ Computes one quality metric for EVERY cell and returns a DataFrame:
+     cell_id | <measurement> | x | y | z | cell_type
+   x, y, z    = cell centre
+   cell_type  = e.g. "HEXAHEDRON", "WEDGE", "PYRAMID", "POLYHEDRON"
+
+   measurement  case-insensitive name, see 3.3.
+                "volume" is handled specially (true cell volume, works for
+                every cell type). Every other name goes through PyVista's
+                cell_quality().
+   [!] Cells whose type the metric does not support get the value -1
+       (e.g. polyhedra, or "aspect_ratio" on hexahedra). Filter them out
+       before computing statistics:
+           df = df[df["skew"] != -1]
+
+ -- quality_df_to_csv(df, filename="quality_df.csv", out_dir="") --------------
+ Saves a DataFrame (normally the one from quality_df) to CSV. ".csv" is
+ appended if missing. You must pass the df yourself.
+
+ -- quality_plot(measurement, filename="quality.png", plane="xy",
+                 out_dir=".", value=None) ------------------------------------
+ PNG of a slice coloured by the chosen metric (jet colormap). Shows WHERE
+ the bad cells are.
+   Note: no clim argument, and the -1 values of unsupported cells are drawn
+   too, so they can dominate the colour scale.
+
+ -- growth_rate_df() ----------------------------------------------------------
+ Estimates the near-wall cell growth (expansion) ratio, i.e. how fast cells
+ grow as you move away from a boundary. Compare it with the expansion ratio
+ of the boundary layers in your mesh preset.
+   How it works: for every face on the outer surface of the fluid mesh
+   (walls, floor, ceiling, manikins, inlet, outlet), it finds the nearest
+   cell, estimates its height as volume / face area (dy1), steps one cell
+   further along the face normal, estimates the next height (dy2), and
+   reports dy2 / dy1. It is a nearest-neighbour approximation.
+
+   Returns a DataFrame:  cell id | growth_rate | x | y | z
+   [!] Column name is "cell id" (with a space), unlike "cell_id" in
+       quality_df.
+   [!] Only wall-adjacent cells get a value. All other rows are NaN, so use
+       df.dropna() first.
+   [!] Side effect: adds a "growth_rate" array to sim.internal_mesh.
+   [!] Worth checking: the face normals are auto-oriented to point OUT of
+       each closed surface. Around manikins/obstacles that points into the
+       fluid (correct), but on the room's outer walls it points away from
+       the fluid, so values there may come out close to 1 for the wrong
+       reason. Trust the numbers around obstacles more than on outer walls.
+
+ -- growth_rate_df_to_csv(filename="growth_rate.csv", out_dir="") -------------
+ Computes growth_rate_df() itself and saves it to CSV. Unlike
+ quality_df_to_csv, you do NOT pass a df.
+
+ -- plot_growth_rate(filename="growth_rate.png", plane="xy", out_dir=".",
+                     value=None) ---------------------------------------------
+ PNG of the growth rate.
+   [!] It computes a slice but then draws the WHOLE 3D mesh at 15% opacity.
+       So `plane` only chooses the camera direction, and `value` has no
+       visible effect.
+
+-------------------------------------------------------------------------------
+ 3.3 Cell-quality measure names  (for quality_df / quality_plot)
+-------------------------------------------------------------------------------
+ Measures valid for HEXAHEDRA (the main cell type of snappyHexMesh meshes),
+ with PyVista/Verdict "acceptable" range and ideal value for a perfect cube:
+
+   measurement            acceptable range    ideal
+   ---------------------  ------------------  ------
+   scaled_jacobian        0.5  .. 1.0         1.0   <- good first check
+   skew                   0.0  .. 0.5         0.0   <- good first check
+   max_aspect_frobenius   1.0  .. 3.0         1.0   <- aspect ratio for hexes
+   max_edge_ratio         1.0  .. 1.3         1.0
+   med_aspect_frobenius   1.0  .. 3.0         1.0
+   diagonal               0.65 .. 1.0         1.0
+   distortion             0.5  .. 1.0         1.0
+   jacobian               > 0                 (size dependent)
+   oddy                   0.0  .. 0.5         0.0
+   relative_size_squared  0.5  .. 1.0         1.0
+   shape                  0.3  .. 1.0         1.0
+   shape_and_size         0.2  .. 1.0         1.0
+   shear                  0.3  .. 1.0         1.0
+   shear_and_size         0.2  .. 1.0         1.0
+   stretch                0.25 .. 1.0         1.0
+   taper                  0.0  .. 0.5         0.0
+   dimension              > 0                 (size dependent)
+   volume                 > 0                 (cell volume, special-cased)
+
+ Measures NOT defined for hexahedra (they return -1 for every hex cell, but
+ work for tets/triangles/etc.): aspect_ratio, aspect_frobenius,
+ aspect_gamma, min_angle, max_angle, radius_ratio, collapse_ratio,
+ condition, area, warpage.
+
+ Cell types PyVista quality supports: triangle, quad, tetra, hexahedron,
+ wedge, pyramid. Anything else (e.g. polyhedra) -> -1.
+
+ To look up ranges for another cell type:
+     import pyvista as pv
+     pv.cell_quality_info("WEDGE", "scaled_jacobian")
+
+
+===============================================================================
+ 4. THE EXAMPLE SCRIPTS
+===============================================================================
+
+ Both scripts analyse an EXISTING finished case. By default that is
+ cases/01_single_run, which only exists after you run
+ examples/01_single_run.py. Edit CASE_PATH to point at any finished case.
+
+ Configuration block (top of both scripts)
+   CASE_PATH         case to analyse                        <- EDIT THIS
+   OUT_DIR           <case>/analysis
+   IMG_DIR           <case>/analysis/images   (PNG output)
+   DATA_DIR          <case>/analysis/data     (xlsx / csv output)
+   PROBE_NAME        "probes" (folder inside postProcessing/). Defined in
+                     06 too, but only 07 uses it.
+   SHOW_INTERACTIVE  False = fully unattended run. True = also opens the
+                     interactive PyVista/matplotlib windows, which block
+                     until closed.
+
+ -- 06_analysis.py  (core tour) ----------------------------------------------
+   1   LoadSimulation: prints repr, times, boundaries, fields, cell count,
+       bounds; shows set_time() back and forth; computes the domain centre
+       and a common T colour range (CLIM_T) used later.
+   2.1 SimulationAnalysis.plot: T on xy (auto plane), T on xz with clim,
+       U on yz, then p, p_rgh, k, epsilon, omega, nut, alphat (whichever
+       exist).
+   2.2 get_point_value: centre point, sphere r=0.15, plane 0.5, box r=0.25
+       (field p), sphere r=0.20 for U.
+   3.1 Regularization.reg2D: xy 120x120, xz 120x120 at y=centre,
+       yz 100x100; PNGs of T and U.
+   3.2 reg3D 50x50x50; PNGs of T and U.
+   4   Time evolution: re-loads the last 3 times and plots T on xy with the
+       same colour range for each.
+       (On a reconstructed parallel case there are only 2 times: 0 and the
+       last one.)
+
+ -- 07_analysis_full.py  (complete tour) -------------------------------------
+   Everything in 06, plus:
+   - Creates an empty caso.foam if it is missing.
+   - Section 2.3, probes (only runs if <case>/postProcessing/probes exists):
+       sim._read_field_probe       raw arrays, then as a DataFrame
+       get_probe_data("T")         per-probe array
+       get_probe_data("U", magnitude=True)
+       get_probe_data(..., return_dataframe=True) -> probe_U_mag.csv
+       probe_to_excel              (fails, falls back to the working
+                                    equivalent) -> probe_T.xlsx
+       plot_probe                  (only if SHOW_INTERACTIVE)
+
+   Where probe data comes from:
+     - k-omega SST cases: NEMOS writes a `probes` block automatically.
+       Fields T, U, k. Locations (1.5, 0.1, 1.5), (1.5, 1.1, 1.5),
+       (1.5, 1.7, 1.5) (ankle / seated head / standing head heights).
+       Written every 50 iterations. Edit them in
+       src/turbulence_models/k_omega_sst.py if x = z = 1.5 m is not a
+       sensible spot in your room (a probe inside a solid is skipped).
+     - k-epsilon cases: no probes. Add a block to system/controlDict
+       yourself BEFORE running the solver. 07 contains a template.
+
+
+===============================================================================
+ 5. OUTPUT FILES REFERENCE
+===============================================================================
+
+ Method                         File                                  Format
+ -----------------------------  ------------------------------------  ------
+ SimulationAnalysis.plot        <out>/<field>_<plane>_<t>.png         PNG
+ Regularization.reg2D           <out>/Sim_points_2D_<plane>_t<t>.xlsx Excel
+ Regularization.reg3D           <out>/Sim_points_3D_t<t>.csv          CSV
+ save_plot_2D_reg / _3D_reg     <out>/<filename>.png                  PNG
+ MeshVerification.save_plot_mesh  <out>/<filename>.png                PNG
+ MeshVerification.quality_plot    <out>/<filename>.png                PNG
+ MeshVerification.quality_df_to_csv     <out>/<filename>.csv          CSV
+ MeshVerification.growth_rate_df_to_csv <out>/<filename>.csv          CSV
+ MeshVerification.plot_growth_rate      <out>/<filename>.png          PNG
+
+ <t> = time with 3 decimals, "." -> "_"  (2000.0 -> 2000_000)
+
+ Not saved anywhere (screen only): get_point_value (printed), plot_probe,
+ plot_2D, plot_reg_3D, plot_mesh.
+
+
+===============================================================================
+ 6. KNOWN ISSUES AND GOTCHAS (SUMMARY)
+===============================================================================
+ Nothing here has been changed in the code. These are things to work around.
+
+  1. probe_to_excel raises AttributeError. Use sim._read_field_probe(...,
+     return_type="dataframe") and df.to_excel (section 2.2).
+  2. get_point_value prints and returns None. For vectors it mixes the
+     components instead of using |U|.
+  3. get_point_value shapes: "sphere" = surface only, "box" = 8 corners,
+     "plane" side = r (not 2r).
+  4. SimulationAnalysis freezes the mesh at construction. Re-create it after
+     set_time(). (Regularization does not have this problem.)
+  5. plot() and reg2D() file names do not include the plane position, so
+     same-plane cuts overwrite each other.
+  6. reg2D / reg3D need both T and U in the case.
+  7. get_probe_data: `rms` argument unused. Vector detection is by name
+     ("U" only).
+  8. get_probe_data returns a tuple normally but ONLY a DataFrame with
+     return_dataframe=True. _read_field_probe returns (df, labels).
+  9. plot_probe component plots have a wrong title. All plot_probe calls
+     block and save nothing.
+ 10. Interactive methods (plot_2D, plot_reg_3D, plot_mesh, plot_probe) stop
+     the script until the window is closed.
+ 11. quality metrics return -1 for unsupported cell types. Filter before
+     averaging.
+ 12. growth_rate: mostly NaN, "cell id" column name, modifies
+     sim.internal_mesh, outer-wall values questionable, and plot ignores the
+     slice.
+ 13. set_time() does not validate the time. Take it from .available_times.
+ 14. _read_field_probe(time=...) needs the exact folder name.
+
+
+===============================================================================
+ 7. DATA THE MODULES DO NOT READ
+===============================================================================
+ k-omega SST cases also write these monitors to <case>/postProcessing/. No
+ analysis method reads them, so open them with pandas, a text editor or
+ ParaView:
+   yPlus1/   y+ on walls (written at each write time)
+   qWall/    wall heat flux
+   minMax/   min/max of T, U, k, omega every 50 iterations. Useful to check
+             that limitT (250-350 K) is not clamping cells at convergence.
+   outFlow/  sum of phi on the outlet (mass balance)
+ The yPlus and wallHeatFlux function objects may also add fields to the
+ time folders. If they appear in sim.internal_mesh.array_names they can be
+ plotted like any other field, but their values only mean something on
+ wall patches.
+
+ Solver residuals / logs are not read by these modules either.
+
+
+===============================================================================
+ 8. READY-TO-USE RECIPES
+===============================================================================
+ All recipes assume:
+
+     import os, sys
+     from pathlib import Path
+     sys.path.insert(0, r"C:\Users\p\Desktop\Nemos_2027\NEMOS_CFD\src")
+     import NEMOS_SimulationAnalysis as nemos
+     CASE = r"C:\...\cases\01_single_run"
+     OUT  = os.path.join(CASE, "analysis")
+
+ -- 8.1 Temperature and velocity at seated-head height ------------------------
+     sim = nemos.LoadSimulation(CASE)
+     an  = nemos.SimulationAnalysis(sim)
+     an.plot("T", out_dir=OUT, plane="xz", value=1.1, clim=(293, 303))
+     an.plot("U", out_dir=OUT, plane="xz", value=1.1, clim=(0, 0.5))
+
+ -- 8.2 Compare two cases with the same colour scale -------------------------
+     for case in [CASE_A, CASE_B]:
+         sim = nemos.LoadSimulation(case)
+         nemos.SimulationAnalysis(sim).plot(
+             "T", out_dir=os.path.join(case, "analysis"),
+             plane="xy", clim=(293, 303))
+
+ -- 8.3 Probe history saved as a PNG (instead of plot_probe) -----------------
+     import matplotlib.pyplot as plt
+     sim = nemos.LoadSimulation(CASE)
+     an  = nemos.SimulationAnalysis(sim)
+     t, Umag, labels = an.get_probe_data("probes", "U", magnitude=True)
+     for i in range(Umag.shape[1]):
+         plt.plot(t, Umag[:, i], label=labels[i])
+     plt.xlabel("Iteration"); plt.ylabel("|U| [m/s]"); plt.legend()
+     plt.savefig(os.path.join(OUT, "probe_Umag.png"), dpi=150)
+
+ -- 8.4 Get point/region values as numbers (instead of get_point_value) -----
+     import numpy as np, pyvista as pv
+     sim = nemos.LoadSimulation(CASE)
+     probe = pv.Sphere(radius=0.15, center=[1.5, 1.1, 1.5])  # or pv.PolyData([x,y,z])
+     s = probe.sample(sim.internal_mesh)
+     ok = s["vtkValidPointMask"].astype(bool)
+     T_mean = s["T"][ok].mean()
+     U_mag  = np.linalg.norm(s["U"][ok], axis=1).mean()    # real |U|
+
+ -- 8.5 Mesh quality check (no example script exists for this) --------------
+     import NEMOS_MeshAnalysis as mesh_an
+     sim = mesh_an.LoadSimulation(CASE)
+     mv  = mesh_an.MeshVerification(sim)
+
+     mv.save_plot_mesh("mesh_xz.png", out_dir=OUT, plane="xz", value=1.1)
+
+     for m in ["scaled_jacobian", "skew", "max_aspect_frobenius", "volume"]:
+         df = mv.quality_df(m)
+         mv.quality_df_to_csv(df, f"quality_{m}.csv", out_dir=OUT)
+         valid = df[df[m] != -1]
+         print(m, "min", valid[m].min(), "max", valid[m].max(),
+               "| unsupported cells:", (df[m] == -1).sum())
+         mv.quality_plot(m, filename=f"quality_{m}.png", plane="xz",
+                         out_dir=OUT, value=1.1)
+
+     # worst 1% of cells by skewness, with their locations
+     df = mv.quality_df("skew")
+     print(df[df["skew"] != -1].nlargest(int(len(df) * 0.01), "skew"))
+
+     # near-wall growth ratio
+     g = mv.growth_rate_df().dropna()
+     print(g["growth_rate"].describe())
+     mv.growth_rate_df_to_csv("growth_rate.csv", out_dir=OUT)
+
+ -- 8.6 Regular-grid dataset for Excel/MATLAB ---------------------------------
+     sim = nemos.LoadSimulation(CASE)
+     reg = nemos.Regularization(sim)
+     df, plane = reg.reg2D(out_dir=OUT, n1=150, n2=150, plane="xz", value=1.1)
+     reg.save_plot_2D_reg(plane, scalar="T", filename="T_head.png",
+                          out_dir=OUT)
+     # df has X, Y, Z, T, Ux, Uy, Uz, U and only points inside the fluid
+
+===============================================================================
+ END
+===============================================================================
